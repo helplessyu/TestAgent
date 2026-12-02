@@ -1,0 +1,1595 @@
+{
+  "merge": {
+    "inputs": {
+      "case_designer": 167,
+      "case_prospector": 177
+    },
+    "双层": 167,
+    "账外功能点": 10
+  },
+  "scenarios": [
+    {
+      "场景": "scenarios/account/fc-account-local-login.md",
+      "功能点": "fc-account-local-login",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 14
+    },
+    {
+      "场景": "scenarios/account/fc-account-logout.md",
+      "功能点": "fc-account-logout",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/account/fc-account-password-toggle-visibility.md",
+      "功能点": "fc-account-password-toggle-visibility",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/account/fc-account-register.md",
+      "功能点": "fc-account-register",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 16
+    },
+    {
+      "场景": "scenarios/account/fc-account-sso-github.md",
+      "功能点": "fc-account-sso-github",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/account/fc-account-sso-microsoft.md",
+      "功能点": "fc-account-sso-microsoft",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/admin/fc-admin-users-add.md",
+      "功能点": "fc-admin-users-add",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 13
+    },
+    {
+      "场景": "scenarios/admin/fc-admin-users-edit.md",
+      "功能点": "fc-admin-users-edit",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 13
+    },
+    {
+      "场景": "scenarios/admin/fc-admin-users-edit-view.md",
+      "功能点": "fc-admin-users-edit-view",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/admin/fc-admin-users-filter.md",
+      "功能点": "fc-admin-users-filter",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 12
+    },
+    {
+      "场景": "scenarios/admin/fc-admin-users-list.md",
+      "功能点": "fc-admin-users-list",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 11
+    },
+    {
+      "场景": "scenarios/admin/fc-admin-users-pagination.md",
+      "功能点": "fc-admin-users-pagination",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 14
+    },
+    {
+      "场景": "scenarios/admin/fc-admin-users-per-page.md",
+      "功能点": "fc-admin-users-per-page",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 12
+    },
+    {
+      "场景": "scenarios/admin/fc-admin-users-toggle-admin.md",
+      "功能点": "fc-admin-users-toggle-admin",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 11
+    },
+    {
+      "场景": "scenarios/board/fc-board-filter-any-match.md",
+      "功能点": "fc-board-filter-any-match",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/board/fc-board-filter-due-date.md",
+      "功能点": "fc-board-filter-due-date",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 10
+    },
+    {
+      "场景": "scenarios/board/fc-board-filter-labels.md",
+      "功能点": "fc-board-filter-labels",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/board/fc-board-filter-members.md",
+      "功能点": "fc-board-filter-members",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/board/fc-board-filter-notifications.md",
+      "功能点": "fc-board-filter-notifications",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/board/fc-board-menu-activity.md",
+      "功能点": "fc-board-menu-activity",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/board/fc-board-menu-email-card.md",
+      "功能点": "fc-board-menu-email-card",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/board/fc-board-menu-github-connection.md",
+      "功能点": "fc-board-menu-github-connection",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/board/fc-board-menu-hide-completed.md",
+      "功能点": "fc-board-menu-hide-completed",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/board/fc-board-menu-to-template.md",
+      "功能点": "fc-board-menu-to-template",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/board/fc-board-switch-board-view.md",
+      "功能点": "fc-board-switch-board-view",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/board/fc-board-switch-list-view.md",
+      "功能点": "fc-board-switch-list-view",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/board/fc-board-unsubscribe.md",
+      "功能点": "fc-board-unsubscribe",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/board/fc-board-view.md",
+      "功能点": "fc-board-view",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 11
+    },
+    {
+      "场景": "scenarios/card/fc-card-attachment-toggle.md",
+      "功能点": "fc-card-attachment-toggle",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/card/fc-card-close-detail.md",
+      "功能点": "fc-card-close-detail",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/card/fc-card-comment-toggle.md",
+      "功能点": "fc-card-comment-toggle",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/card/fc-card-description-toggle.md",
+      "功能点": "fc-card-description-toggle",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/card/fc-card-edit-title.md",
+      "功能点": "fc-card-edit-title",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 10
+    },
+    {
+      "场景": "scenarios/card/fc-card-open-detail.md",
+      "功能点": "fc-card-open-detail",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/list/fc-list-collapse.md",
+      "功能点": "fc-list-collapse",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/list/fc-list-edit.md",
+      "功能点": "fc-list-edit",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 10
+    },
+    {
+      "场景": "scenarios/list/fc-list-expand.md",
+      "功能点": "fc-list-expand",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/notification/fc-notification-actions.md",
+      "功能点": "fc-notification-actions",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 12
+    },
+    {
+      "场景": "scenarios/notification/fc-notification-open-center.md",
+      "功能点": "fc-notification-open-center",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 11
+    },
+    {
+      "场景": "scenarios/notification/fc-notification-unread-popup.md",
+      "功能点": "fc-notification-unread-popup",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 11
+    },
+    {
+      "场景": "scenarios/project/fc-project-background-select.md",
+      "功能点": "fc-project-background-select",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 10
+    },
+    {
+      "场景": "scenarios/project/fc-project-background-upload.md",
+      "功能点": "fc-project-background-upload",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 12
+    },
+    {
+      "场景": "scenarios/project/fc-project-delete.md",
+      "功能点": "fc-project-delete",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 10
+    },
+    {
+      "场景": "scenarios/project/fc-project-managers.md",
+      "功能点": "fc-project-managers",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 10
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-about-import-project.md",
+      "功能点": "fc-settings-about-import-project",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-account-resend-verify.md",
+      "功能点": "fc-settings-account-resend-verify",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-auth-api-clients-list.md",
+      "功能点": "fc-settings-auth-api-clients-list",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-auth-generate-api-client.md",
+      "功能点": "fc-settings-auth-generate-api-client",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-default-view.md",
+      "功能点": "fc-settings-preferences-default-view",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-email-delivery-mode.md",
+      "功能点": "fc-settings-preferences-email-delivery-mode",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-email-enabled.md",
+      "功能点": "fc-settings-preferences-email-enabled",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-email-skip-read.md",
+      "功能点": "fc-settings-preferences-email-skip-read",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-email-types.md",
+      "功能点": "fc-settings-preferences-email-types",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-font.md",
+      "功能点": "fc-settings-preferences-font",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-hide-card-modal-activity.md",
+      "功能点": "fc-settings-preferences-hide-card-modal-activity",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-hide-closest-due-date.md",
+      "功能点": "fc-settings-preferences-hide-closest-due-date",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-list-view-style.md",
+      "功能点": "fc-settings-preferences-list-view-style",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-notif-types.md",
+      "功能点": "fc-settings-preferences-notif-types",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-show-full-due-dates.md",
+      "功能点": "fc-settings-preferences-show-full-due-dates",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-subscribe-instance-notif.md",
+      "功能点": "fc-settings-preferences-subscribe-instance-notif",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-subscribe-new-boards.md",
+      "功能点": "fc-settings-preferences-subscribe-new-boards",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-subscribe-new-projects.md",
+      "功能点": "fc-settings-preferences-subscribe-new-projects",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-subscribe-users-notif.md",
+      "功能点": "fc-settings-preferences-subscribe-users-notif",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-suppressed-tags.md",
+      "功能点": "fc-settings-preferences-suppressed-tags",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 11
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-theme.md",
+      "功能点": "fc-settings-preferences-theme",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-theme-shape.md",
+      "功能点": "fc-settings-preferences-theme-shape",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/settings/fc-settings-preferences-users-settings-style.md",
+      "功能点": "fc-settings-preferences-users-settings-style",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/sidebar/fc-sidebar-add-board.md",
+      "功能点": "fc-sidebar-add-board",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 11
+    },
+    {
+      "场景": "scenarios/sidebar/fc-sidebar-edit-board.md",
+      "功能点": "fc-sidebar-edit-board",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/sidebar/fc-sidebar-edit-project.md",
+      "功能点": "fc-sidebar-edit-project",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/sidebar/fc-sidebar-hide-boards.md",
+      "功能点": "fc-sidebar-hide-boards",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/sidebar/fc-sidebar-hide-sidebar.md",
+      "功能点": "fc-sidebar-hide-sidebar",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/sidebar/fc-sidebar-nav-board.md",
+      "功能点": "fc-sidebar-nav-board",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/sidebar/fc-sidebar-nav-project.md",
+      "功能点": "fc-sidebar-nav-project",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/sidebar/fc-sidebar-reorder-boards.md",
+      "功能点": "fc-sidebar-reorder-boards",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 10
+    },
+    {
+      "场景": "scenarios/for_users/fu-board-add-member.md",
+      "功能点": "fu-board-add-member",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-board-create.md",
+      "功能点": "fu-board-create",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 11
+    },
+    {
+      "场景": "scenarios/for_users/fu-board-create-template.md",
+      "功能点": "fu-board-create-template",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-board-delete.md",
+      "功能点": "fu-board-delete",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-board-edit-settings.md",
+      "功能点": "fu-board-edit-settings",
+      "by": [
+        "case_prospector"
+      ],
+      "用例数": 4
+    },
+    {
+      "场景": "scenarios/for_users/fu-board-export-csv.md",
+      "功能点": "fu-board-export-csv",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/for_users/fu-board-filter-label.md",
+      "功能点": "fu-board-filter-label",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-board-filter-member.md",
+      "功能点": "fu-board-filter-member",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-board-github-integration.md",
+      "功能点": "fu-board-github-integration",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-board-import-csv.md",
+      "功能点": "fu-board-import-csv",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-board-import-trello.md",
+      "功能点": "fu-board-import-trello",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-board-rename.md",
+      "功能点": "fu-board-rename",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 10
+    },
+    {
+      "场景": "scenarios/for_users/fu-board-reorder.md",
+      "功能点": "fu-board-reorder",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-board-view-members.md",
+      "功能点": "fu-board-view-members",
+      "by": [
+        "case_prospector"
+      ],
+      "用例数": 3
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-add-label.md",
+      "功能点": "fu-card-add-label",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 10
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-assign-member.md",
+      "功能点": "fu-card-assign-member",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-attachment-add.md",
+      "功能点": "fu-card-attachment-add",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 10
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-attachment-delete.md",
+      "功能点": "fu-card-attachment-delete",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-attachment-remove-cover.md",
+      "功能点": "fu-card-attachment-remove-cover",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 6
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-attachment-set-cover.md",
+      "功能点": "fu-card-attachment-set-cover",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-attachment-upload.md",
+      "功能点": "fu-card-attachment-upload",
+      "by": [
+        "case_prospector"
+      ],
+      "用例数": 4
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-checklist-add.md",
+      "功能点": "fu-card-checklist-add",
+      "by": [
+        "case_prospector"
+      ],
+      "用例数": 3
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-checklist-delete.md",
+      "功能点": "fu-card-checklist-delete",
+      "by": [
+        "case_prospector"
+      ],
+      "用例数": 3
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-checklist-edit.md",
+      "功能点": "fu-card-checklist-edit",
+      "by": [
+        "case_prospector"
+      ],
+      "用例数": 3
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-close-detail.md",
+      "功能点": "fu-card-close-detail",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 6
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-colored-text.md",
+      "功能点": "fu-card-colored-text",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-comment-add.md",
+      "功能点": "fu-card-comment-add",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-comment-delete.md",
+      "功能点": "fu-card-comment-delete",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 10
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-comment-edit.md",
+      "功能点": "fu-card-comment-edit",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-comment-view.md",
+      "功能点": "fu-card-comment-view",
+      "by": [
+        "case_prospector"
+      ],
+      "用例数": 3
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-commit-link.md",
+      "功能点": "fu-card-commit-link",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 11
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-copy-link.md",
+      "功能点": "fu-card-copy-link",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-create-bottom.md",
+      "功能点": "fu-card-create-bottom",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-create-label.md",
+      "功能点": "fu-card-create-label",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-create-menu.md",
+      "功能点": "fu-card-create-menu",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-create-open.md",
+      "功能点": "fu-card-create-open",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-dates-edit.md",
+      "功能点": "fu-card-dates-edit",
+      "by": [
+        "case_prospector"
+      ],
+      "用例数": 4
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-delete.md",
+      "功能点": "fu-card-delete",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 10
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-description-edit.md",
+      "功能点": "fu-card-description-edit",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-description-toggle.md",
+      "功能点": "fu-card-description-toggle",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-due-date.md",
+      "功能点": "fu-card-due-date",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 12
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-duplicate.md",
+      "功能点": "fu-card-duplicate",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-edit-label.md",
+      "功能点": "fu-card-edit-label",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-edit-title.md",
+      "功能点": "fu-card-edit-title",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-issue-link.md",
+      "功能点": "fu-card-issue-link",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 12
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-label-add.md",
+      "功能点": "fu-card-label-add",
+      "by": [
+        "case_prospector"
+      ],
+      "用例数": 3
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-member-add.md",
+      "功能点": "fu-card-member-add",
+      "by": [
+        "case_prospector"
+      ],
+      "用例数": 4
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-mention.md",
+      "功能点": "fu-card-mention",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-move-cross-project.md",
+      "功能点": "fu-card-move-cross-project",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 10
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-move-dnd.md",
+      "功能点": "fu-card-move-dnd",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 10
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-move-menu.md",
+      "功能点": "fu-card-move-menu",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-open-detail.md",
+      "功能点": "fu-card-open-detail",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-subscribe.md",
+      "功能点": "fu-card-subscribe",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-task-add.md",
+      "功能点": "fu-card-task-add",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 10
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-task-assign-member.md",
+      "功能点": "fu-card-task-assign-member",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-task-delete.md",
+      "功能点": "fu-card-task-delete",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-task-due-date.md",
+      "功能点": "fu-card-task-due-date",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-task-rename.md",
+      "功能点": "fu-card-task-rename",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-task-toggle-complete.md",
+      "功能点": "fu-card-task-toggle-complete",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-task-toggle-visibility.md",
+      "功能点": "fu-card-task-toggle-visibility",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/for_users/fu-card-timer.md",
+      "功能点": "fu-card-timer",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 11
+    },
+    {
+      "场景": "scenarios/for_users/fu-list-add-card-menu.md",
+      "功能点": "fu-list-add-card-menu",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/for_users/fu-list-create.md",
+      "功能点": "fu-list-create",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-list-delete.md",
+      "功能点": "fu-list-delete",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/for_users/fu-list-move-dnd.md",
+      "功能点": "fu-list-move-dnd",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/for_users/fu-list-pan-board.md",
+      "功能点": "fu-list-pan-board",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-list-rename.md",
+      "功能点": "fu-list-rename",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-list-scroll-cards.md",
+      "功能点": "fu-list-scroll-cards",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 5
+    },
+    {
+      "场景": "scenarios/for_users/fu-list-toggle-visibility.md",
+      "功能点": "fu-list-toggle-visibility",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-project-access-dashboard.md",
+      "功能点": "fu-project-access-dashboard",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 6
+    },
+    {
+      "场景": "scenarios/for_users/fu-project-access-sidebar.md",
+      "功能点": "fu-project-access-sidebar",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 6
+    },
+    {
+      "场景": "scenarios/for_users/fu-project-add-board.md",
+      "功能点": "fu-project-add-board",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 6
+    },
+    {
+      "场景": "scenarios/for_users/fu-project-create.md",
+      "功能点": "fu-project-create",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/project/fu-project-rename.md",
+      "功能点": "fu-project-rename",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 12
+    },
+    {
+      "场景": "scenarios/for_users/fu-settings-about-links.md",
+      "功能点": "fu-settings-about-links",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/for_users/fu-settings-about-version.md",
+      "功能点": "fu-settings-about-version",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 5
+    },
+    {
+      "场景": "scenarios/for_users/fu-settings-avatar.md",
+      "功能点": "fu-settings-avatar",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-settings-change-password.md",
+      "功能点": "fu-settings-change-password",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 9
+    },
+    {
+      "场景": "scenarios/for_users/fu-settings-compact-sidebar.md",
+      "功能点": "fu-settings-compact-sidebar",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 6
+    },
+    {
+      "场景": "scenarios/for_users/fu-settings-edit-email.md",
+      "功能点": "fu-settings-edit-email",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-settings-edit-username.md",
+      "功能点": "fu-settings-edit-username",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-settings-language.md",
+      "功能点": "fu-settings-language",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-settings-name.md",
+      "功能点": "fu-settings-name",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-settings-org.md",
+      "功能点": "fu-settings-org",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 6
+    },
+    {
+      "场景": "scenarios/for_users/fu-settings-phone.md",
+      "功能点": "fu-settings-phone",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-settings-subscribe-own-cards.md",
+      "功能点": "fu-settings-subscribe-own-cards",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 6
+    },
+    {
+      "场景": "scenarios/for_users/fu-sidebar-add-board.md",
+      "功能点": "fu-sidebar-add-board",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 6
+    },
+    {
+      "场景": "scenarios/for_users/fu-sidebar-add-project.md",
+      "功能点": "fu-sidebar-add-project",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 6
+    },
+    {
+      "场景": "scenarios/for_users/fu-sidebar-adjust-width.md",
+      "功能点": "fu-sidebar-adjust-width",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-sidebar-edit-board.md",
+      "功能点": "fu-sidebar-edit-board",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 5
+    },
+    {
+      "场景": "scenarios/for_users/fu-sidebar-edit-project.md",
+      "功能点": "fu-sidebar-edit-project",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 5
+    },
+    {
+      "场景": "scenarios/for_users/fu-sidebar-filter.md",
+      "功能点": "fu-sidebar-filter",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 8
+    },
+    {
+      "场景": "scenarios/for_users/fu-sidebar-filter-switch-mode.md",
+      "功能点": "fu-sidebar-filter-switch-mode",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/for_users/fu-sidebar-nav.md",
+      "功能点": "fu-sidebar-nav",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/for_users/fu-sidebar-toggle.md",
+      "功能点": "fu-sidebar-toggle",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 7
+    },
+    {
+      "场景": "scenarios/for_users/fu-sidebar-toggle-boards.md",
+      "功能点": "fu-sidebar-toggle-boards",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 20
+    },
+    {
+      "场景": "scenarios/getting_started/gs-account-create.md",
+      "功能点": "gs-account-create",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 14
+    },
+    {
+      "场景": "scenarios/getting_started/gs-account-sso-google.md",
+      "功能点": "gs-account-sso-google",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 11
+    },
+    {
+      "场景": "scenarios/getting_started/gs-intro.md",
+      "功能点": "gs-intro",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 10
+    },
+    {
+      "场景": "scenarios/getting_started/gs-structure-concept.md",
+      "功能点": "gs-structure-concept",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 11
+    },
+    {
+      "场景": "scenarios/readme/readme-demo-access.md",
+      "功能点": "readme-demo-access",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 13
+    },
+    {
+      "场景": "scenarios/readme/readme-test-login.md",
+      "功能点": "readme-test-login",
+      "by": [
+        "case_designer",
+        "case_prospector"
+      ],
+      "用例数": 25
+    }
+  ]
+}

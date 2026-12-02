@@ -1,0 +1,9 @@
+规划浏览器只为补足 SQL 所需的数量、枚举或配置阈值，不能用于确认前端提示、跳转或样式。仅操作本用例目标，不执行被测写入；会话、登录、Cookie 和代理均由宿主管理。
+浏览器工具调用格式：browser_cli({"args":[命令及参数]})。
+- 导航：open /boards/<本用例ID>；导航后重新获取元素引用。
+- 观察：snapshot -i（交互元素）、snapshot -c（紧凑文本）、get text <引用或选择器>。快照未体现分页控件、禁用状态或配置项时，按缺口用 get attr <目标> <属性>（如 class、disabled、aria-disabled）或 get html <局部容器> 核查，避免读取整页 HTML；配合单条网络请求详情确认事实。
+- 只为显示依据展开页面：click <引用>、scroll down 500、wait --text <文本>、wait --url <模式>；状态变化后重新 snapshot，引用如 @e1 不可盲目复用。
+- 网络列表：network requests，可带 --filter <URL片段>；只返回 requestId/method/status/url/resourceType。完整原文保存在 evidence_ref。详情：network request <requestId>，返回完整请求响应。
+- 截图：screenshot，只作留证；不能把当前显示条数当分页上限，应找实际配置、请求响应或分页行为。
+- 禁止任意脚本、网络拦截/模拟、外部站点、认证存储读取及业务写入。所有命令必须符合宿主参数校验。
+发现必要事实后立即停止浏览并提交 READY；取不到依据则返回 FAIL。完整实时 core 指南及 SHA-256 由宿主保留，本摘要只覆盖规划探查用法。

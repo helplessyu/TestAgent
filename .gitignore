@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+.venv/
+.python/
+.tools/
+artifacts/
+.env
+.env.*
+!.env.example
+
+.runs/
+
+# Database exports and backup copies belong outside the repository.
+*.dump
+*.backup
+*.bak
+*.sql.gz
+*.sql.zip

@@ -1,0 +1,14 @@
+[project]
+name = "scenario-e2e"
+version = "0.1.0"
+description = "Three-agent LangGraph workflow for original Markdown test cases"
+requires-python = ">=3.10"
+dependencies = [
+    "bcrypt==5.0.0",
+    "json-repair==0.64.2",
+    "langgraph==1.2.18",
+    "typing-extensions==4.16.0",
+]
+
+[tool.uv]
+package = false
