@@ -7,6 +7,8 @@ import subprocess
 import json
 import time
 from exceptions import IntegrationError, IntegrationNotConfigured
+from runtime.process_ownership import create_job, resume_process
+from runtime.worker_events import WorkerEvents
 from runtime.metrics import start_model_request, observe_usage, finish_model_request
 from tools.opencode_dependencies import prepare_dependencies
 
@@ -50,106 +52,78 @@ class OpenCodeProcess:
         environment.update(extra_environment or {})
         # CREATE_SUSPENDED prevents descendants escaping before job assignment.
         options = {'creationflags': subprocess.CREATE_NO_WINDOW | 0x4} if os.name == 'nt' else {'start_new_session': True}
+        callback = getattr(self, '_on_worker_event', None)
+        live = WorkerEvents(callback) if callable(callback) else None
         try:
             process = subprocess.Popen(command, cwd=directory, env=environment,
-                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       stdin=subprocess.PIPE, stdout=live.writer if live else subprocess.PIPE, stderr=subprocess.PIPE,
                                        text=True, encoding='utf-8', errors='replace', **options)
         except OSError:
+            if live:
+                live.close()
             raise IntegrationError('OpenCode', 'START_FAILED') from None
         job = None
         try:
             try:
-                job = self._job(process)
+                job = create_job(process)
                 if job:
-                    self._resume(process, job[0])
+                    resume_process(process, job[0])
             except (OSError, KeyboardInterrupt):
                 process.kill()
                 process.communicate(timeout=10)
                 raise IntegrationError('OpenCode', 'PROCESS_OWNERSHIP_FAILED') from None
             try:
-                stdout, stderr = process.communicate(input=prompt, timeout=remaining)
+                abort = getattr(self, '_abort_event', None)
+                if abort is None and live is None:
+                    stdout, stderr = process.communicate(input=prompt, timeout=remaining)
+                else:
+                    deadline, data = time.monotonic() + remaining, prompt
+                    while True:
+                        if live:
+                            live.poll()
+                        if abort is not None and abort.is_set():
+                            raise IntegrationError('OpenCode', 'BROWSER_SESSION_ABORTED',
+                                                   cause=getattr(self, '_abort_cause', None))
+                        complete = getattr(self, '_worker_complete_event', None)
+                        if complete is not None and complete.is_set() and process.poll() is None:
+                            stdout, stderr = self._stop(process, job)
+                            if live:
+                                stdout = live.finish()
+                            return stdout, stderr, 0
+                        left = deadline - time.monotonic()
+                        if left <= 0:
+                            raise subprocess.TimeoutExpired(command, remaining)
+                        try:
+                            stdout, stderr = process.communicate(input=data, timeout=min(.25, left))
+                            if live:
+                                stdout = live.finish()
+                            if abort is not None and abort.is_set():
+                                raise IntegrationError('OpenCode', 'BROWSER_SESSION_ABORTED',
+                                                       cause=getattr(self, '_abort_cause', None))
+                            break
+                        except subprocess.TimeoutExpired:
+                            data = None
             except (subprocess.TimeoutExpired, KeyboardInterrupt):
                 failure = IntegrationError('OpenCode', 'TIMEOUT_OR_CANCELLED')
                 failure.stdout, failure.stderr = self._stop(process, job)
+                if live:
+                    failure.stdout = live.finish()
                 raise failure from None
+            except IntegrationError as failure:
+                if failure.code == 'STOP_NOT_CONFIRMED':
+                    if live:
+                        failure.stdout = live.finish()
+                    raise
+                failure.stdout, failure.stderr = self._stop(process, job)
+                if live and failure.stdout is None:
+                    failure.stdout = live.finish()
+                raise
             return stdout, stderr, process.returncode
         finally:
             if job:
                 job[0].CloseHandle(job[1])
-
-    @staticmethod
-    def _job(process):
-        """Own Windows descendants even when the CLI leader exits first."""
-        if os.name != 'nt':
-            return None
-        import ctypes as c
-        from ctypes import wintypes as w
-
-        class Basic(c.Structure):
-            _fields_ = [('times', c.c_longlong * 2), ('flags', w.DWORD),
-                        ('minimum', c.c_size_t), ('maximum', c.c_size_t), ('processes', w.DWORD),
-                        ('affinity', c.c_size_t), ('priority', w.DWORD), ('scheduling', w.DWORD)]
-
-        class Limits(c.Structure):
-            _fields_ = [('basic', Basic), ('io', c.c_ulonglong * 6), ('memory', c.c_size_t * 4)]
-
-        kernel = c.WinDLL('kernel32', use_last_error=True)
-        kernel.CreateJobObjectW.argtypes, kernel.CreateJobObjectW.restype = [c.c_void_p, w.LPCWSTR], w.HANDLE
-        kernel.SetInformationJobObject.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD]
-        kernel.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
-        kernel.TerminateJobObject.argtypes = [w.HANDLE, w.UINT]
-        kernel.CloseHandle.argtypes = [w.HANDLE]
-        handle = kernel.CreateJobObjectW(None, None)
-        if not handle:
-            raise c.WinError(c.get_last_error())
-        try:
-            limits = Limits()
-            limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            if (not kernel.SetInformationJobObject(handle, 9, c.byref(limits), c.sizeof(limits))
-                    or not kernel.AssignProcessToJobObject(handle, int(process._handle))):
-                raise c.WinError(c.get_last_error())
-            return kernel, handle
-        except BaseException:
-            kernel.CloseHandle(handle)
-            raise
-
-    @staticmethod
-    def _resume(process, kernel):
-        """Resume the primary thread after assigning the suspended process."""
-        import ctypes as c
-        from ctypes import wintypes as w
-
-        class Thread(c.Structure):
-            _fields_ = [('size', w.DWORD), ('usage', w.DWORD), ('id', w.DWORD),
-                        ('owner', w.DWORD), ('priority', w.LONG), ('delta', w.LONG), ('flags', w.DWORD)]
-
-        kernel.CreateToolhelp32Snapshot.argtypes = [w.DWORD, w.DWORD]
-        kernel.CreateToolhelp32Snapshot.restype = w.HANDLE
-        kernel.Thread32First.argtypes = kernel.Thread32Next.argtypes = [w.HANDLE, c.POINTER(Thread)]
-        kernel.OpenThread.argtypes, kernel.OpenThread.restype = [w.DWORD, w.BOOL, w.DWORD], w.HANDLE
-        kernel.ResumeThread.argtypes, kernel.ResumeThread.restype = [w.HANDLE], w.DWORD
-        snapshot = kernel.CreateToolhelp32Snapshot(0x4, 0)  # TH32CS_SNAPTHREAD
-        if snapshot == w.HANDLE(-1).value:
-            raise c.WinError(c.get_last_error())
-        try:
-            entry = Thread()
-            entry.size = c.sizeof(entry)
-            found = kernel.Thread32First(snapshot, c.byref(entry))
-            while found:
-                if entry.owner == process.pid:
-                    thread = kernel.OpenThread(0x2, False, entry.id)  # THREAD_SUSPEND_RESUME
-                    if not thread:
-                        raise c.WinError(c.get_last_error())
-                    try:
-                        if kernel.ResumeThread(thread) == 0xFFFFFFFF:
-                            raise c.WinError(c.get_last_error())
-                        return
-                    finally:
-                        kernel.CloseHandle(thread)
-                found = kernel.Thread32Next(snapshot, c.byref(entry))
-            raise OSError('Primary thread not found')
-        finally:
-            kernel.CloseHandle(snapshot)
+            if live:
+                live.close()
 
     @staticmethod
     def _stop(process, job):

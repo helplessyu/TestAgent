@@ -18,7 +18,7 @@
 
 - 删除旧 Python 浏览器、专用提示词与测试、旧 SQL skill 和浏览器历史配置。
 - 删除共享数据执行模式、CLI 开关、公共 SQL 准备协议、row-count 工具、摘要快照与共享报告展示。
-- 保留逐用例沙箱、Data Rope、并行、两个浏览器后端及两个 SQL 生成器。
+- 保留逐用例沙箱、Data Control、并行、两个浏览器后端及两个 SQL 生成器。
 - 拆出用例归属查询，合并文档用例遍历，OpenCode 使用独立公共工具协议。
 - 报告复用已有原子 JSON 写入，删除两个无调用方的业务查询方法和无用导入。
 - 测试临时目录及集成证据目录统一使用系统临时目录。
@@ -37,7 +37,7 @@
 - `.gitignore`：-0 / +7
 - `.opencode/skills/sql-data-plan/SKILL.md`：-40 / +0
 - `README.md`：-13 / +14
-- `agents/scenario_agent.py`：-12 / +1
+- `tools/scenario_evaluator.py`：-12 / +1
 - `cli.py`：-5 / +2
 - `config.py`：-5 / +2
 - `docs/architecture-cleanup.md`：-0 / +100
@@ -64,7 +64,7 @@
 - `tests/test_case_identity.py`：-4 / +4
 - `tests/test_case_owned_references.py`：-3 / +3
 - `tests/test_context_dedup.py`：-155 / +0
-- `tests/test_data_rope.py`：-1 / +1
+- `tests/test_data_control.py`：-1 / +1
 - `tests/test_direct_browser.py`：-1 / +0
 - `tests/test_direct_environment.py`：-1 / +0
 - `tests/test_dirty_continue.py`：-3 / +3
@@ -75,7 +75,7 @@
 - `tests/test_opencode_sql.py`：-21 / +4
 - `tests/test_parallel_integration.py`：-5 / +4
 - `tests/test_report_status.py`：-85 / +21
-- `tests/test_rope_only_policy.py`：-11 / +6
+- `tests/test_data_control_only_policy.py`：-11 / +6
 - `tests/test_run_metrics.py`：-2 / +2
 - `tests/test_scenario_data.py`：-358 / +0
 - `tests/test_scenario_plan.py`：-3 / +3
@@ -86,7 +86,7 @@
 - `tools/chat2db_cli.py`：-15 / +2
 - `tools/direct_data.py`：-17 / +7
 - `tools/direct_environment.py`：-112 / +7
-- `tools/install_data_rope.py`：-5 / +0
+- `tools/install_data_control.py`：-5 / +0
 - `tools/model_client.py`：-7 / +3
 - `tools/opencode_browser.py`：-3 / +3
 - `tools/opencode_browser_bridge.py`：-22 / +0

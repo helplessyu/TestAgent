@@ -50,7 +50,7 @@ class HeadedBrowserTests(unittest.TestCase):
         from tools.browser_evidence import AgentBrowserEvidence
         for headed in (False, True):
             with self.subTest(headed=headed), patch('tools.browser_evidence.shutil.which', return_value='agent-browser'), \
-                 patch('tools.browser_evidence.subprocess.run', return_value=SimpleNamespace(returncode=0)) as run:
+                 patch('tools.browser_evidence.BrowserProcessTree.run', return_value=SimpleNamespace(returncode=0)) as run:
                 browser = AgentBrowserEvidence({}, headed=headed)
                 browser._command('open', 'about:blank')
                 self.assertEqual('--headed' in run.call_args.args[0], headed)
@@ -58,7 +58,7 @@ class HeadedBrowserTests(unittest.TestCase):
     def test_pipeline_forwards_headed_to_both_backends(self):
         from runtime.assembly import build_pipeline
         options = SimpleNamespace(runtime=None, headed=True, debug=False)
-        with patch('runtime.assembly.ScenarioAgent'), patch('tools.model_client.ModelClient'):
+        with patch('runtime.assembly.ScenarioEvaluator'), patch('tools.model_client.ModelClient'):
             options.browser_backend = 'agent-browser'
             self.assertTrue(build_pipeline(options).browser.tools.headed)
             options.browser_backend = 'testerarmy'
@@ -75,7 +75,7 @@ class BrowserStartupFailureTests(unittest.TestCase):
     def test_failed_auth_command_keeps_safe_operation_and_exit_code_without_debug(self):
         from exceptions import IntegrationError
         browser = self.browser()
-        with patch('tools.browser_evidence.subprocess.run', return_value=SimpleNamespace(returncode=7)):
+        with patch('tools.browser_evidence.BrowserProcessTree.run', return_value=SimpleNamespace(returncode=7)):
             with self.assertRaises(IntegrationError) as caught:
                 browser.command('auth', 'login', 'private-profile')
         self.assertEqual(caught.exception.code, 'BROWSER_COMMAND_FAILED')
@@ -90,13 +90,24 @@ class BrowserStartupFailureTests(unittest.TestCase):
         from exceptions import IntegrationError
         browser = self.browser()
         timeout = subprocess.TimeoutExpired(['auth', 'save', 'private-user', 'private-password'], 1)
-        with patch('tools.browser_evidence.subprocess.run', side_effect=timeout):
+        with patch('tools.browser_evidence.BrowserProcessTree.run', side_effect=timeout):
             with self.assertRaises(IntegrationError) as caught:
                 browser.command('auth', 'save', 'private-profile', stdin='private-password')
         self.assertEqual(caught.exception.code, 'BROWSER_COMMAND_TIMEOUT')
         self.assertIn('auth.save', str(caught.exception))
         self.assertNotIn('private-', str(caught.exception))
         self.assertTrue(caught.exception.__suppress_context__)
+
+    def test_expired_budget_is_timeout_and_does_not_launch_a_command(self):
+        import time
+        from exceptions import IntegrationError
+        browser = self.browser()
+        browser.deadline = time.monotonic() - 1
+        with patch('tools.browser_evidence.BrowserProcessTree.run') as run:
+            with self.assertRaises(IntegrationError) as caught:
+                browser.command('snapshot')
+        self.assertEqual(caught.exception.code, 'BROWSER_COMMAND_TIMEOUT')
+        run.assert_not_called()
 
     def test_vault_cleanup_failure_does_not_replace_original_login_failure(self):
         browser = self.browser()
@@ -126,7 +137,7 @@ class BrowserStartupFailureTests(unittest.TestCase):
         browser = self.browser()
         driver.execute.side_effect = lambda *args, **kwargs: browser.command('auth', 'login', 'private-profile')
         with TemporaryDirectory() as tmp, \
-                patch('tools.browser_evidence.subprocess.run', return_value=SimpleNamespace(returncode=7)):
+                patch('tools.browser_evidence.BrowserProcessTree.run', return_value=SimpleNamespace(returncode=7)):
             source = Path(tmp) / 'case.md'
             source.write_text('# Test\n功能点编码: startup\n## 用例列表\n### case\n步骤:\n1. read\n预期:\n1. visible\n', encoding='utf-8')
             output = Path(tmp) / 'evidence'

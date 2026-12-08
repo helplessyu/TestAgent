@@ -1,1 +1,1 @@
-"""Three-agent Graph v1; external clients stay outside the shared state."""
+"""Graph v1 with an evaluation module and two agents; clients stay outside the shared state."""

@@ -35,6 +35,7 @@ class BrowserEntryTests(TestCase):
             self.created.append(browser)
             return browser
         self.addCleanup(patch.stopall)
+        self.factory = factory
         patch('tools.browser_session.AgentBrowserEvidence', side_effect=factory).start()
         self.proxy = patch('tools.browser_session.OriginProxy').start().return_value
         self.session = BrowserSession(self.env)
@@ -63,23 +64,89 @@ class BrowserEntryTests(TestCase):
         self.session.browser.start.assert_called_once_with(owner_token='owner-token')
         self.session.browser.login.assert_not_called()
 
-    def test_failed_cookie_initialization_is_retried_before_navigation(self):
+    def test_failed_initialization_retries_once_with_a_new_stopped_session_before_navigation(self):
+        from tools.browser_evidence import BrowserCommandError
         cli = BrowserCLI()
         cli.tools, cli.environment, cli.context = self.session, self.env, self.context
         cli.directory, cli.budget = self.root, BrowserConfig()
-        attempts = []
+        old = self.session.browser
         def start(**kwargs):
-            self.session.browser.started = True
-            attempts.append('start')
-            if len(attempts) == 1:
-                raise RuntimeError('owner cookie not confirmed')
-        self.session.browser.start.side_effect = start
-        with self.assertRaises(RuntimeError):
-            cli._cli(['open', '/login'])
-        self.session.browser.command.assert_not_called()
+            old.started = True
+            raise BrowserCommandError(['batch'], 'BROWSER_COMMAND_TIMEOUT')
+        old.start.side_effect = start
         cli._cli(['open', '/login'])
-        self.assertEqual(attempts, ['start', 'start'])
+        self.assertEqual(len(self.created), 2)
+        self.assertIsNot(self.session.browser, old)
+        old.close.assert_called_once()
+        old.command.assert_not_called()
         self.session.browser.command.assert_called_once_with('open', 'http://localhost:1337/login')
+        self.assertTrue(self.session.status()['browser_initialized'])
+
+    def test_second_initialization_failure_aborts_and_blocks_further_attempts(self):
+        from exceptions import IntegrationError
+        from tools.browser_evidence import BrowserCommandError
+        error = BrowserCommandError(['batch'], 'BROWSER_COMMAND_TIMEOUT')
+        old = self.session.browser
+        old.start.side_effect = error
+        new = self.factory(self.env.ensure())
+        new.start.side_effect = error
+        with patch('tools.browser_session.AgentBrowserEvidence', return_value=new):
+            with self.assertRaises(IntegrationError) as caught:
+                self.session.ensure_browser()
+        self.assertEqual(caught.exception.code, 'BROWSER_SESSION_ABORTED')
+        for action in (self.session.ensure_browser, lambda: self.session.set_session('anonymous')):
+            with self.assertRaises(IntegrationError):
+                action()
+        old.start.assert_called_once()
+        new.start.assert_called_once()
+
+    def test_unconfirmed_stop_aborts_without_creating_a_new_browser(self):
+        from exceptions import IntegrationError
+        from tools.browser_evidence import BrowserCommandError
+        old = self.session.browser
+        old.start.side_effect = BrowserCommandError(['batch'], 'BROWSER_COMMAND_TIMEOUT')
+        old.close.side_effect = RuntimeError('stop not confirmed')
+        with self.assertRaises(IntegrationError) as caught:
+            self.session.ensure_browser()
+        self.assertEqual(caught.exception.code, 'BROWSER_SESSION_ABORTED')
+        with self.assertRaises(IntegrationError):
+            self.session.ensure_browser()
+        self.assertEqual(len(self.created), 1)
+        old.start.assert_called_once()
+        old.close.assert_called_once()
+        self.session.close(self.context)
+        self.assertFalse(self.session.stop(self.context))
+        cleanup = json.loads((self.root / 'browser-cleanup.json').read_text(encoding='utf-8'))
+        self.assertEqual(cleanup['cleanup_status'], 'DIRTY')
+
+    def test_navigation_timeout_is_not_replayed_as_initialization_recovery(self):
+        from tools.browser_evidence import BrowserCommandError
+        cli = BrowserCLI()
+        cli.tools, cli.environment, cli.context = self.session, self.env, self.context
+        cli.directory, cli.budget = self.root, BrowserConfig()
+        self.session.browser.command.side_effect = BrowserCommandError(['open'], 'BROWSER_COMMAND_TIMEOUT')
+        with self.assertRaises(BrowserCommandError):
+            cli._cli(['open', '/login'])
+        self.assertEqual(len(self.created), 1)
+        self.session.browser.command.assert_called_once_with('open', 'http://localhost:1337/login')
+
+    def test_nontransient_initialization_failure_is_not_retried(self):
+        from exceptions import IntegrationError
+        self.session.browser.start.side_effect = RuntimeError('invalid initialization result')
+        with self.assertRaises(IntegrationError) as caught:
+            self.session.ensure_browser()
+        self.assertEqual(caught.exception.code, 'BROWSER_SESSION_ABORTED')
+        self.assertEqual(len(self.created), 1)
+        self.session.browser.start.assert_called_once()
+
+    def test_expired_phase_budget_does_not_start_a_replacement_browser(self):
+        from exceptions import IntegrationError
+        self.session.deadline = time.monotonic() - 1
+        with self.assertRaises(IntegrationError) as caught:
+            self.session.ensure_browser()
+        self.assertEqual(caught.exception.code, 'BROWSER_SESSION_ABORTED')
+        self.assertEqual(len(self.created), 1)
+        self.session.browser.start.assert_not_called()
 
     def test_observation_initializes_owned_browser_before_page_commands(self):
         def command(*args):
@@ -145,13 +212,13 @@ class BrowserEntryTests(TestCase):
     def test_failed_browser_stop_does_not_initialize_new_account_password(self):
         self.session.browser.started = True
         self.session.browser.close.side_effect = RuntimeError('still running')
-        with self.assertRaisesRegex(RuntimeError, 'still running'):
+        with self.assertRaisesRegex(RuntimeError, 'BROWSER_STOP_NOT_CONFIRMED'):
             self.session.set_session('authenticated', user_id='71')
         self.env.resources.execute_setup.assert_not_called()
 
     def test_failed_login_propagates_error_without_implicit_retry(self):
         self.session.browser.login.side_effect = RuntimeError('login rejected')
-        with self.assertRaisesRegex(RuntimeError, 'login rejected'):
+        with self.assertRaisesRegex(RuntimeError, 'HOST_LOGIN_FAILED'):
             self.session.set_session('authenticated', user_id='71')
         self.session.browser.login.assert_called_once()
         self.assertIsNone(self.session.status()['host_login_user_id'])
@@ -186,8 +253,144 @@ class BrowserEntryTests(TestCase):
         self.session.browser.login.assert_not_called()
 
 
+class ObservationFallbackTests(TestCase):
+    setUp = BrowserEntryTests.setUp
+
+    def configure(self, *, snapshot_error=None, overrides=None):
+        from tools.browser_evidence import BrowserCommandError
+        error = snapshot_error or BrowserCommandError(['snapshot'], 'BROWSER_COMMAND_FAILED', returncode=1)
+        self.session.initialized = self.session.browser.started = True
+        overrides = overrides or {}
+        def command(*args):
+            if args in overrides:
+                value = overrides[args]
+                if isinstance(value, Exception):
+                    raise value
+                return value
+            if args[0] == 'snapshot':
+                raise error
+            if args == ('get', 'url'):
+                return 'http://localhost:1337/boards/15'
+            if args == ('get', 'title'):
+                return 'Large board'
+            if args[:2] == ('get', 'text'):
+                return 'Board toolbar and export control'
+            if args[0] == 'screenshot':
+                Path(args[1]).write_bytes(b'actual screenshot')
+                return 'Saved'
+            raise AssertionError(args)
+        self.session.browser.command.side_effect = command
+
+    def test_snapshot_failure_keeps_url_screenshot_and_marked_local_text_evidence(self):
+        self.configure()
+        result = self.session.observe()
+        self.assertTrue(result['snapshot_unavailable'])
+        self.assertEqual(result['snapshot'], '')
+        self.assertIn('Large board', result['fallback_text'])
+        self.assertIn('export control', result['fallback_text'])
+        self.assertEqual(result['snapshot_error']['code'], 'BROWSER_COMMAND_FAILED')
+        self.assertIn('exit_code=1', result['snapshot_error']['cause'])
+        saved = json.loads(Path(result['evidence_refs'][0]).read_text(encoding='utf-8'))
+        self.assertTrue(saved['snapshot_unavailable'])
+        self.assertEqual(saved['fallback_text'], result['fallback_text'])
+        self.assertTrue(Path(result['evidence_refs'][1]).stat().st_size)
+        calls = [call.args for call in self.session.browser.command.call_args_list]
+        self.assertEqual(calls.count(('snapshot', '-c')), 1)
+        self.assertIn(('get', 'text', 'header'), calls)
+        self.assertNotIn(('get', 'text', 'body'), calls)
+
+    def test_scoped_snapshot_fallback_reads_only_the_requested_selector(self):
+        self.configure()
+        result = self.session.observe(selector='#export-dialog')
+        self.assertEqual(result['text_selector'], '#export-dialog')
+        self.session.browser.command.assert_any_call('get', 'text', '#export-dialog')
+        self.assertNotIn(('get', 'text', 'header'), [c.args for c in self.session.browser.command.call_args_list])
+
+    def test_fallback_is_bounded_even_when_full_observation_is_requested(self):
+        self.configure(overrides={('get', 'text', 'header'): 'visible ' * 5000})
+        self.session.config = BrowserConfig(snapshot_chars=1000)
+        result = self.session.observe(full=True)
+        self.assertLessEqual(len(result['fallback_text']), 1000)
+        self.assertTrue(result['truncated'])
+
+    def test_session_start_timeout_and_unknown_errors_do_not_trigger_fallback(self):
+        from tools.browser_evidence import BrowserCommandError
+        for error in (BrowserCommandError(['snapshot'], 'BROWSER_COMMAND_TIMEOUT'),
+                      BrowserCommandError(['snapshot'], 'BROWSER_COMMAND_START_FAILED'), RuntimeError('unknown failure')):
+            with self.subTest(error=str(error)):
+                self.configure(snapshot_error=error)
+                self.session.browser.command.reset_mock()
+                with self.assertRaises(type(error)):
+                    self.session.observe()
+                self.session.browser.command.assert_called_once_with('snapshot', '-c')
+
+    def test_optional_missing_text_does_not_prevent_evidence_capture(self):
+        from tools.browser_evidence import BrowserCommandError
+        self.configure(overrides={('get', 'text', 'header'): BrowserCommandError(['get'], 'BROWSER_COMMAND_FAILED')})
+        result = self.session.observe()
+        self.assertTrue(result['snapshot_unavailable'])
+        self.assertIn('Large board', result['fallback_text'])
+        self.assertTrue(result['fallback_errors'])
+
+    def test_optional_read_timeout_is_not_hidden_as_missing_text(self):
+        from tools.browser_evidence import BrowserCommandError
+        self.configure(overrides={('get', 'title'): BrowserCommandError(['get'], 'BROWSER_COMMAND_TIMEOUT')})
+        with self.assertRaises(BrowserCommandError) as caught:
+            self.session.observe()
+        self.assertEqual(caught.exception.code, 'BROWSER_COMMAND_TIMEOUT')
+
+    def test_url_and_valid_screenshot_remain_required(self):
+        from tools.browser_evidence import BrowserCommandError
+        self.configure(overrides={('get', 'url'): BrowserCommandError(['get'], 'BROWSER_COMMAND_FAILED')})
+        with self.assertRaises(BrowserCommandError):
+            self.session.observe()
+        self.configure()
+        command = self.session.browser.command.side_effect
+        def no_screenshot(*args):
+            return 'not saved' if args[0] == 'screenshot' else command(*args)
+        self.session.browser.command.side_effect = no_screenshot
+        with self.assertRaisesRegex(RuntimeError, '截图'):
+            self.session.observe()
+
+
 @skipUnless(os.environ.get('E2E_LOCAL_BROWSER') == '1', 'Opt-in real Chrome against a local fixture; no database/models')
 class LocalBrowserEntryTests(TestCase):
+    def test_real_large_page_can_save_degraded_evidence_when_snapshot_is_unavailable(self):
+        from tools.browser_evidence import AgentBrowserEvidence, BrowserCommandError
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                body = ('<title>Large local board</title><header>Board export tools</header><main>'
+                        + '<article>' + ('card ' * 220 + '</article><article>') * 1001 + '</article></main>')
+                data = body.encode('utf-8')
+                self.send_response(200); self.send_header('Content-Type', 'text/html')
+                self.end_headers(); self.wfile.write(data)
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+        with TemporaryDirectory() as tmp:
+            address = 'http://127.0.0.1:' + str(server.server_port)
+            browser = AgentBrowserEvidence({'app': {'baseUrl': address}})
+            session = BrowserSession(Mock())
+            session.context = RunContext(identity_tests.CHILD, 'local-large#1', Path(tmp))
+            session.config, session.browser = BrowserConfig(), browser
+            session.ensure_browser = lambda: None
+            command = browser.command
+            def snapshot_unavailable(*args, **kwargs):
+                if args[0] == 'snapshot':
+                    raise BrowserCommandError(args, 'BROWSER_COMMAND_FAILED', returncode=1)
+                return command(*args, **kwargs)
+            try:
+                browser.started = True; browser.command('open', address)
+                with patch.object(browser, 'command', side_effect=snapshot_unavailable):
+                    result = session.observe()
+                self.assertTrue(result['snapshot_unavailable'])
+                self.assertIn('Large local board', result['fallback_text'])
+                self.assertIn('Board export tools', result['fallback_text'])
+                self.assertTrue(Path(result['evidence_refs'][1]).stat().st_size)
+            finally:
+                browser.close(); server.shutdown(); server.server_close(); thread.join(timeout=5)
+
     def test_anonymous_entry_secret_fill_and_explicit_authentication(self):
         requests = []
         class Handler(BaseHTTPRequestHandler):
@@ -251,7 +454,7 @@ class LocalBrowserEntryTests(TestCase):
                 self.assertEqual(session.status()['host_login_user_id'], '11')
                 session.observe()
                 self.assertTrue(requests)
-                self.assertTrue(all('e2eRopeOwner=local-owner-token' in cookie for _, cookie in requests))
+                self.assertTrue(all('dataControlOwner=local-owner-token' in cookie for _, cookie in requests))
                 env.resources.execute_setup.assert_not_called()
             finally:
                 session.close(context)

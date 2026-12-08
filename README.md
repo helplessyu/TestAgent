@@ -1,8 +1,8 @@
-# 三 Agent E2E
+# 场景评估模块与双 Agent E2E
 
 原始 Markdown → 场景判断 → 工具能力检查 → 后台统一准备数据 → OpenCode＋现成 agent-browser skill 界面准备 → 正式测试 → 清理 → 报告。TesterArmy 作为可选后端。
 
-外层沿用 LangGraph 三个角色：场景 Agent 判断可执行性与数据需求，数据 Agent 统一由 OpenCode 规划并调用 Chat2DB 数据库工具，测试 Agent 默认调用 OpenCode，加载现成 agent-browser skill 并使用真实 CLI；TesterArmy/e2e 原生 Agent 可选。测试 Agent 在 execute_test 节点内自主循环，不按 case_id 或业务页面匹配固定脚本。数据候选经过程序校验和 PostgreSQL 回滚预检；没有额外验证 Agent 或自动重跑整条用例。
+外层由 LangGraph 编排一个评估模块与两个 Agent：场景评估模块判断可执行性与数据需求，数据 Agent 统一由 OpenCode 规划并调用 Chat2DB 数据库工具，测试 Agent 默认调用 OpenCode，加载现成 agent-browser skill 并使用真实 CLI；TesterArmy/e2e 原生 Agent 可选。测试 Agent 在 execute_test 节点内自主循环，不按 case_id 或业务页面匹配固定脚本。数据候选经过程序校验和 PostgreSQL 回滚预检；没有额外验证 Agent 或自动重跑整条用例。
 
 ## 运行
 
@@ -28,9 +28,9 @@ DeepSeek 的场景判断和文档规划遇到网络错误（含响应读取中�
 
 当前直接测试原 4gaBoards，默认地址 `http://127.0.0.1:1337`。在 `.env` 设置 `E2E_BASE_URL`、`E2E_USERNAME`、`E2E_PASSWORD`，使用原应用的现有账号；`CHAT2DB_DATASOURCE_ID` 指向原数据库。不会复用已删除副本中的临时账号。无需隔离容器或数据库副本；原应用、Chat2DB 和模型服务须可用。数据查询经 Chat2DB SQL API 完成，Python 无需调用 Docker。
 
-所有业务表统一由 OpenCode 编写 `setupSql` 中的 INSERT，包括 JSON/JSONB 字段；宿主只按通用 SQL 子集、写入范围及列级关联归属规则校验，不代写业务 JSON。`setupSql` 必须非空，`expectedSetupRows` 为全部显式新增行数。JSON 内的私有业务协议及隐含引用目前没有专用校验，信息不足时模型应返回 FAIL。
+所有业务表统一由 OpenCode 编写 `setupSql` 中的 INSERT，包括 JSON/JSONB 字段；宿主只按通用 SQL 子集、写入范围及列级关联归属规则校验，不代写业务 JSON。`setupSql` 必须非空，`expectedSetupRows` 为全部 INSERT 实际新增行数（含序列生成行）。JSON 内的私有业务协议及隐含引用目前没有专用校验，信息不足时模型应返回 FAIL。
 
-已移除：数据库克隆、pg_dump/pg_restore、整库备份与还原、全库指纹比较。后台造数和页面操作产生的新增记录统一由数据库触发器登记到 e2e_rope 账本；业务写入与登记同事务提交。业务表不增加列、不修改约束或索引；允许安装框架触发器。触发器检查新增/修改的父记录归属，并阻止修改、删除历史数据及其他用例数据，已有账号的登录时间等记账更新除外。浏览器 CLEAN 仅表示进程和代理停止，数据回收另见 data-rope.json。
+已移除：数据库克隆、pg_dump/pg_restore、整库备份与还原、全库指纹比较。后台造数和页面操作产生的新增记录统一由数据库触发器登记到 data_control 账本；业务写入与登记同事务提交。业务表不增加列、不修改约束或索引；允许安装框架触发器。触发器检查新增/修改的父记录归属，并阻止修改、删除历史数据及其他用例数据，已有账号的登录时间等记账更新除外。浏览器 CLEAN 仅表示进程和代理停止，数据回收另见 data-control.json。
 
 ## 按文档并行
 
@@ -47,30 +47,34 @@ DeepSeek 的场景判断和文档规划遇到网络错误（含响应读取中�
 
 预置工具为每个账号准备一个项目、一个看板、展开和折叠两个列表，每个列表有两张卡片。重复运行会复用已保存的账号和仍存在的基础数据。第一个专用账号有管理员权限，其余账号为普通账号；这些账号和预置项目仅用于框架预检，浏览器的实际业务身份在每条用例中新建；当前调度不按场景角色选择账号。创建普通账号的项目期间临时授予管理员权限，并在完成或失败时恢复。
 
-已移除按场景 ID 的并行白名单。使用 `--workers N` 时，所有有效文档（包括账号管理、跨项目和未知场景）按空闲账号槽位统一派发，不再因场景类型等待全部 worker 空闲，也没有延后串行队列或模型并行性预检。仅允许操作本用例自建数据，既有账号及全站 core 配置不属于测试靶子；权限或前置条件不足会如实记录失败。
+已移除按场景 ID 的并行白名单。使用 `--workers N` 时，所有有效文档（包括账号管理、跨项目和未知场景）按空闲账号槽位统一派发，不再因场景类型等待全部 worker 空闲，也没有延后串行队列或模型并行性预检。仅允许操作本用例自建数据，既有账号及全站 core 配置不属于待测目标对象；权限或前置条件不足会如实记录失败。
 
-沙箱初始化使用固定 SQL，不调用模型；文档持有 Data Rope 租约，账号、项目、看板、列表、卡片及额外靶子归各自用例所有。前置靶子统一在后台准备，被测创建、修改、删除动作仍由页面执行。数据库触发器读取当前连接的运行/用例身份，登记所有纳管表的新增主键并检查归属，不依赖 Waterline create/createEach。应用 Hook 仅验证签名 Cookie 并在连接池取连接时传递归属，不再执行登记。旧请求及继承其上下文的延迟任务在运行结束后写入会被拒绝；未携带归属的外部任务不能默认视为本用例数据。清理按登记主键及外键顺序执行；DIRTY 保留账本和失败证据，断点恢复先清理旧运行再重跑未完成用例。
+沙箱初始化使用固定 SQL，不调用模型；文档持有 Data Control 租约，账号、项目、看板、列表、卡片及额外待测目标对象归各自用例所有。前置目标数据统一在后台准备，被测创建、修改、删除动作仍由页面执行。数据库触发器读取当前连接的运行/用例身份，登记所有纳管表的新增主键并检查归属，不依赖 Waterline create/createEach。应用 Hook 仅验证签名 Cookie 并在连接池取连接时传递归属，不再执行登记。旧请求及继承其上下文的延迟任务在运行结束后写入会被拒绝；未携带归属的外部任务不能默认视为本用例数据。清理按登记主键及外键顺序执行；DIRTY 保留账本和失败证据，断点恢复先清理旧运行再重跑未完成用例。
 
 隔离边界按用例归属判断，不绑定初始账号、看板、列表或最终页面。资源页面统一核验看板、卡片和项目 ID：本用例有效登记的资源允许访问；既有业务行、其他用例登记过的资源（包括已删除记录）拒绝访问；业务表不存在且其他用例台账无登记的值允许作为负向页面输入。自有资源删除后仍可验收，但已回收台账不能授权访问被复用的现存 ID。超出 bigint 范围的数字不可能匹配业务主键或账本，不送数据库做溢出转换；查询失败或返回不明确时拒绝放行。正式浏览器导航、规划浏览器和两种后端的页面验收共用该规则，登录页等非资源页面按原文验收。账号名称和邮箱按业务格式及唯一约束准备，不以固定前缀判断归属；用户偏好可关联本用例前面已创建的用户。运行预算、原文步骤约束、凭据保密及独立证据校验保留。
 
 
-### 执行账号与临时靶子用户
+### 执行账号与临时用户（待测目标对象）
 
-启用本版本前，在没有活跃运行时执行 `.\.venv\Scripts\python.exe -B -X utf8 -m tools.install_data_rope`。安装器单事务安装策略版本 4，核验全部纳管业务表的登记/保护触发器及 core 写保护触发器，删除不再使用的显式登记函数；不调用模型，不备份或导出数据库。应用需重启加载仅传递连接归属的新版 Hook，Hook 协议为 4，数据库身份协议仍为 2；宿主拒绝旧版 Hook。稳定框架账号不作为业务靶子，默认临时账号可以按原步骤修改、改密或删除。
+启用本版本前，在没有活跃运行时执行 `.\.venv\Scripts\python.exe -B -X utf8 -m tools.install_data_control`。安装器单事务安装策略版本 4，核验全部纳管业务表的登记/保护触发器及 core 写保护触发器，删除不再使用的显式登记函数；不调用模型，不备份或导出数据库。应用需重启加载仅传递连接归属的新版 Hook，Hook 协议为 4，数据库身份协议仍为 2；宿主拒绝旧版 Hook。稳定框架账号不作为待测目标对象，默认临时账号可以按原步骤修改、改密或删除。
 
-需要额外用户时，在后台数据准备阶段创建本用例临时用户并显式指定新 ID。用户名和邮箱按业务需求与应用约束取唯一值，不强制固定前缀或 UUID。`user_prefs` 可引用本用例任一已创建用户，不要求同一份 SQL；所有关联由实际外键及归属账本校验。宿主从 INSERT 提取 `target_users` 供浏览器定位，Data Rope 按登记主键回收，修改用户名或邮箱不会丢失归属。
+需要额外用户时，在后台数据准备阶段创建本用例临时用户并显式指定新 ID。用户名和邮箱按业务需求与应用约束取唯一值，不强制固定前缀或 UUID。`user_prefs` 可引用本用例任一已创建用户，不要求同一份 SQL；所有关联由实际外键及归属账本校验。宿主从 INSERT 提取 `target_users` 供浏览器定位，Data Control 按登记主键回收，修改用户名或邮箱不会丢失归属。
 
 默认 agent-browser 后端启动时只准备租约、会话描述和来源代理，不启动 Chrome、不登录、不导航。测试 Agent 读取原文后自行决定起始页面和身份：`browser_cli open /login` 等合法页面命令按需启动匿名浏览器，并在导航前写入归属签名 Cookie。读取技能指南不启动 Chrome。默认沙箱账号、项目及看板是可用资源，不表示已经登录或已经打开看板。
 
 `browser_session(mode=authenticated,user_id=...)` 显式登录本用例账号；`mode=anonymous` 请求新的匿名会话。真正改变认证身份时先确认旧浏览器停止，再建立隔离的新会话并重新写入归属 Cookie；工具不会自动打开首页或看板，后续页面由 Agent 导航。需要管理员、成员或 Viewer 时，数据阶段提前创建账号、`user_prefs` 和权限关系，认证工具不补造账号或成员关系。登录、退出若是被测步骤，仍必须通过原文要求的 UI 执行。
 
-现场证据统一核验应用来源（协议、主机、端口），看板、卡片及项目页面按本用例归属核验；账号页面不要求停留在看板。用户列表、个人设置及编辑弹窗的具体功能仍由原文预期和页面证据验收。全站配置写入不属于自建靶子模式支持范围。
+现场证据统一核验应用来源（协议、主机、端口），看板、卡片及项目页面按本用例归属核验；账号页面不要求停留在看板。用户列表、个人设置及编辑弹窗的具体功能仍由原文预期和页面证据验收。全站配置写入不属于自建待测目标对象模式支持范围。
 
 `fill_identity_secret(selector,user_id,field)` 为指定本用例账号填写 `password` 或 `new_password`，不切换身份、不登录、不导航、不重启浏览器。首次需要密码时只为归属有效、未删除、已有本用例 `user_prefs` 且 `password IS NULL` 的账号初始化随机密码，不覆盖未知密码。明文仅留宿主内存，经标准输入填写；新密码可重复填写确认。改密后如需建立已登录前置，可指定同一 `user_id` 并调用 `browser_session(mode=authenticated,use_new_password=true)`。
 
-`browser-state.json`、工具回执和两阶段交接的会话信息只包含 `browser_started`、`browser_initialized`、`host_login_user_id`。最后一个字段记录本浏览器会话最近一次宿主成功登录的账号；新浏览器会话为 `None`，宿主登录失败时不写入，页面导航、点击、填表和退出均不自动清空或更新。它不表示页面实时登录态，Agent 根据真实现场判断登录结果。两阶段仍共用现场、保留独立预算；最后确认浏览器停止，再由 Data Rope 回收本用例数据。无法确认停止时仍保留 DIRTY。
+`browser-state.json`、工具回执和两阶段交接的会话信息只包含 `browser_started`、`browser_initialized`、`host_login_user_id`。最后一个字段记录本浏览器会话最近一次宿主成功登录的账号；新浏览器会话为 `None`，宿主登录失败时不写入，页面导航、点击、填表和退出均不自动清空或更新。它不表示页面实时登录态，Agent 根据真实现场判断登录结果。两阶段仍共用现场、保留独立预算；最后确认浏览器停止，再由 Data Control 回收本用例数据。无法确认停止时仍保留 DIRTY。
 
-启动前发现缺少靶子时，可直接记录前置 FAIL，宿主保存失败说明，不为此启动 Chrome 或伪造页面证据。初始化 Cookie 未确认成功时，后续页面操作必须重试初始化；规划期浏览器初始化失败后不能继续探查。无需业务库和模型的真实浏览器检查：设置 `E2E_LOCAL_BROWSER=1`，运行 `python -B -X utf8 -m unittest tests.test_browser_session.LocalBrowserEntryTests -v`，测试仅启动临时本地 HTTP 页面并在结束时关闭服务和浏览器。
+启动前发现缺少前置目标数据时，可直接记录前置 FAIL，宿主保存失败说明，不为此启动 Chrome 或伪造页面证据。初始化 Cookie/视口时遇到命令超时或启动失败，宿主先回收并确认旧会话停止，再换新 session 重试初始化一次；两次初始化共用原阶段截止时间。关闭命令最多等待 5 秒；Windows 使用本会话持有的 Job Object 回收 daemon、CLI 和 Chrome 子进程，另用最多 5 秒核验进程树为空，不按进程名批量结束浏览器。其他平台没有强制回收兜底，关闭失败即中止。初始化再次失败、非瞬时初始化错误、宿主登录失败或无法确认旧会话停止时，标记 `BROWSER_SESSION_ABORTED`，立即取消当前正式执行或规划探查的 OpenCode 阶段，拒绝继续使用该会话；正常收尾仍核验停止和数据回收，未确认则保留 DIRTY。恢复不重放登录、导航、表单提交或其他业务动作。`browser-state.json` 记录 ABORTED，调试日志保留恢复及中止原因。
+
+无需业务库和模型的真实浏览器检查：设置 `E2E_LOCAL_BROWSER=1`，运行 `python -B -X utf8 -m unittest tests.test_browser_session.LocalBrowserEntryTests tests.test_browser_recovery -v`。测试仅使用临时本地页面、自建休眠子进程及专属 Chrome 会话，验证强制回收后可换新会话、不会终止另一会话的进程，并在结束时回收所有测试进程。
+
+断点恢复重连旧 session 时，新实例不拥有旧 daemon 的进程树；新建的关闭命令 Job 不能作为旧会话已停止的证明。旧会话必须获得正常关闭确认，否则报 `BROWSER_STOP_NOT_CONFIRMED` 并阻止继续清理业务数据。阶段取消保留具体中止原因（如 `INITIALIZATION_FAILED`、`HOST_LOGIN_FAILED`），各阶段重新开始时清空旧原因；命令时间预算耗尽归为 `BROWSER_COMMAND_TIMEOUT`，不再误记为启动失败。
 
 所有业务数据与关联数据必须为本用例新建。造数模型继续使用顺序 INSERT；生成 SQL 前先读取目标表结构和结构化 `foreign_keys`，按必填字段及原文需求识别关联对象，缺少父记录时继续检查父表结构，并在同一份候选中先创建父记录、再创建子记录。不能等写入失败后才发现依赖，也不为未使用的可空关联额外造数。`reference-ids` 只返回当前文档租约和当前用例共同拥有的未回收记录，无用例上下文时返回空列表，`board-list` 只返回宿主传入的用例目标。程序按实际外键定义核对归属，数据库触发器对后台及页面 INSERT、UPDATE 再次检查；用户外键不再豁免，账号审计字段及 user_prefs.id 的已知隐式关联也受保护。其他未声明外键的业务关系仍依赖原文约束和页面核验，无法自动识别全部文本或 JSON 内的隐含引用。复合外键、跨 schema 外键及非 id 外键尚不支持，无法核验时拒绝造数。
 
@@ -89,16 +93,16 @@ $env:E2E_TARGET_USER_INTEGRATION='1'
 身份功能可单独验证（全程不调用模型）：
 
 ```powershell
-$env:E2E_IDENTITY_INTEGRATION='1' # 真实 API：角色、靶子登录、改密及回收
+$env:E2E_IDENTITY_INTEGRATION='1' # 真实 API：角色、待测用户登录、改密及回收
 $env:E2E_IDENTITY_BROWSER='1'    # 专用无头浏览器：匿名登录、私密密码填充、管理员切换
 .\.venv\Scripts\python.exe -B -X utf8 -m unittest tests.test_case_identity -v
 ```
 
-动态模型资源规划、表和记录范围冲突调度、同账号预登录会话池已删除。旧的 `e2e-resources` 调度声明会报输入错误，需要迁移到账号池配置。造数 SQL 的合法性、数据库外键和 Data Rope 数据归属与回收仍由现有执行器管理。
+动态模型资源规划、表和记录范围冲突调度、同账号预登录会话池已删除。旧的 `e2e-resources` 调度声明会报输入错误，需要迁移到账号池配置。造数 SQL 的合法性、数据库外键和 Data Control 数据归属与回收仍由现有执行器管理。
 
-并行入口需要在 `.env` 或环境变量中设置与应用 hook 一致的 `E2E_ROPE_SIGNING_KEY`。`--limit` 限制整个批次用例数，设置时仍逐份文档执行以计算剩余额度。文档失败但清理为 CLEAN 或 NOT_REQUIRED 时继续派发；执行异常也依据文档实际收尾结果判定。清理为 DIRTY 或 worker 子进程崩溃时记录失败并继续独立文档；进程池提交失败时停止新派发并记录未启动文档。批次收尾后释放调度锁，批次初始化或收尾失败时保留锁。既有环境/账号预检及旧 `e2e-resources` 声明拒绝规则继续保留。
+并行入口需要在 `.env` 或环境变量中设置与应用 hook 一致的 `DATA_CONTROL_SIGNING_KEY`。`--limit` 限制整个批次用例数，设置时仍逐份文档执行以计算剩余额度。文档失败但清理为 CLEAN 或 NOT_REQUIRED 时继续派发；执行异常也依据文档实际收尾结果判定。清理为 DIRTY 或 worker 子进程崩溃时记录失败并继续独立文档；进程池提交失败时停止新派发并记录未启动文档。批次收尾后释放调度锁，批次初始化或收尾失败时保留锁。既有环境/账号预检及旧 `e2e-resources` 声明拒绝规则继续保留。
 
-附件回收可选配置 `E2E_ATTACHMENT_ROOT`，必须指向应用真实附件存储在 Python 所在主机上的专用映射目录（例如容器附件卷的主机映射），不能填写下载或证据目录。启用前需在无活跃运行时更新执行 `tools/data_rope.sql`，增加文件回收确认函数。框架在浏览器停止后，仅删除本轮登记且未被其他数据引用的附件子目录，包含缩略图；拒绝路径越界、符号链接及目录联接，成功后才允许数据库回收。未配置、目录核验失败或确认失败时保留 DIRTY，不宣称附件已清理。携带连接归属的页面请求创建的用户、偏好、会话及关联记录同样由触发器登记；这不等于外部服务或文件系统副作用全部可回收。
+附件回收可选配置 `E2E_ATTACHMENT_ROOT`，必须指向应用真实附件存储在 Python 所在主机上的专用映射目录（例如容器附件卷的主机映射），不能填写下载或证据目录。启用前需在无活跃运行时更新执行 `tools/data_control.sql`，增加文件回收确认函数。框架在浏览器停止后，仅删除本轮登记且未被其他数据引用的附件子目录，包含缩略图；拒绝路径越界、符号链接及目录联接，成功后才允许数据库回收。未配置、目录核验失败或确认失败时保留 DIRTY，不宣称附件已清理。携带连接归属的页面请求创建的用户、偏好、会话及关联记录同样由触发器登记；这不等于外部服务或文件系统副作用全部可回收。
 
 ## 显示浏览器窗口
 
@@ -124,7 +128,7 @@ $env:E2E_IDENTITY_BROWSER='1'    # 专用无头浏览器：匿名登录、私密
 
 项目仍负责：传入原文、提供受控数据工具；以独立进程、预算和证据目录运行测试；核对最终报告身份及逐项覆盖；确认停止后走 SQL 销毁，不恢复整库。e2e 原生报告在每轮 `testerarmy/output/report.json`，控制台在 `testerarmy/console.txt`。
 
-前置条件、操作步骤依赖和预期校验所需的、必须预先存在的业务记录合并后，在浏览器启动前由后台统一创建、验证并返回目标定位信息。所有现场构造的临时输入与负向输入（如未注册邮箱/用户名、无匹配搜索词、无效 token/邀请码、不存在或超范围的 ID、超长文本及非法格式）交由测试 Agent 按原文生成和使用，不为它们提前插入记录。若还需要真实基座、有效 token 或邀请记录等，仍独立准备；无效条件依据实际应用响应核验，不以随机生成代替已查库证明。修改和删除使用本用例专属靶子；测试创建功能时只准备依赖，不提前创建被测实体，页面创建后的记录由既有触发器登记并统一回收。不复用以前残留的业务数据。后台准备失败或数据需求不明时停止，不进入浏览器测试。
+前置条件、操作步骤依赖和预期校验所需的、必须预先存在的业务记录合并后，在浏览器启动前由后台统一创建、验证并返回目标定位信息。所有现场构造的临时输入与负向输入（如未注册邮箱/用户名、无匹配搜索词、无效 token/邀请码、不存在或超范围的 ID、超长文本及非法格式）交由测试 Agent 按原文生成和使用，不为它们提前插入记录。若还需要真实基座、有效 token 或邀请记录等，仍独立准备；无效条件依据实际应用响应核验，不以随机生成代替已查库证明。修改和删除使用本用例专属待测目标对象；测试创建功能时只准备依赖，不提前创建被测实体，页面创建后的记录由既有触发器登记并统一回收。不复用以前残留的业务数据。后台准备失败或数据需求不明时停止，不进入浏览器测试。
 
 不存在放行仅用于负向资源页面；身份托管、密码初始化、API 造数探查、父记录关联、样本查询、数据库与附件清理继续要求本用例归属。测试假账号登录失败通过匿名网页表单执行，不调用宿主登录假用户；页面放行也不代表测试通过，仍须有符合原文的实际证据。
 
@@ -142,12 +146,12 @@ Tester Army 的模型用量保留在原生报告中；当前 Python 侧模型汇
 
 ## agent-browser 后端（默认 OpenCode＋现成 skill）
 
-OpenCode 通过原生 skill 工具加载原样复用的 agent-browser SKILL.md，然后读取已安装 CLI 的核心指南。
+OpenCode 在前置准备阶段通过原生 skill 工具加载原样复用的 agent-browser SKILL.md，然后读取已安装 CLI 的核心指南；同一用例的正式执行直接接收已核验摘要，不再要求重复加载两次工具。
 浏览器在宿主登录后交给该 Agent；它通过 browser_cli 直接调用现有 CLI，自主观察、规划和执行。
 浏览器阶段的 Python 只转发已约束的 CLI 参数、采集前置和逐项预期现场证据，最后确认进程/回调/浏览器停止。
 
-`record_preparation` 保存前置准备；`record_check` 对应原始预期编号，由宿主采集当前截图和文本快照。
-原文预期缺项、无有效证据、skill 未实际加载、核心指南未读取或执行器未完整返回时，不能判为通过。
+`record_preparation` 保存前置准备；以当前页快照确认原文要求的登录/匿名、目标页面和必要界面状态，身份/角色/成员关系结合 `test_data` 交接信息与当前页表现确认即可，仅原文要求或页面有矛盾时针对性核查。条件确认后立即记录 READY，缺少必要前置时记录 FAIL。具体属性、局部 HTML 及网络诊断指引放在正式执行任务中，正式权限预期仍按原步骤实测。宿主收到该工具完成事件及同轮 `step_finish` 后，确认停止执行器并验收已有事件，不再等待额外的纯文本收尾轮。截图、准备结果、技能/指南校验和工具桥关闭仍须确认；`execution.json` 用 `completion=record_preparation` 标识该结束方式，完整日志与用量仍保留。`record_check` 对应原始预期编号，由宿主采集当前截图和文本快照。
+原文预期缺项、无有效证据、前置未实际加载 skill/核心指南、正式阶段未通过指南继承校验或执行器未完整返回时，不能判为通过。
 浏览器用例由程序依次执行“前置准备”和“正式执行与验收”两个任务，共用同一浏览器会话与用例沙箱。每个阶段独立使用 BROWSER_MAX_TURNS / BROWSER_TIMEOUT（默认各 40 轮、600 秒），因此整个用例的预算上限是两阶段之和；前置未确认 READY 时不启动正式任务。阶段记录保存在 opencode-browser/preparation 与 opencode-browser/execution，交接信息保存在 handoff.json。窗口仍由 --headed / --head 控制。
 OpenCode 每个模型步骤的实际用量进入现有阶段统计，未返回字段不估算。
 
@@ -157,37 +161,43 @@ OpenCode 根据当前场景自主调用数据库工具探查结构，生成 SQL 
 
 正式提交前，数据 Agent 最多提出两份候选。正常结束的答复若为空、不是单个对象或字段契约不合法，使用独立的规划输出错误反馈；流截断、工具协议、权限、网络、超时等错误不会误入格式修订。本地 SQL 策略拒绝也会反馈，由模型自行修改候选，程序不代写 SQL。每轮仍使用新会话。
 
-本地校验通过后，原始 INSERT 候选直接交给 `e2e_rope.dry_run_setup`，在异常子事务内调用正式入口 `apply_setup`；不再改写为 RETURNING 或显式登记调用。触发器登记新增记录，预检强制检查延迟约束并计算登记行数增量，再以专用哨兵回滚业务行及账本。候选的非空、类型、唯一键、外键、CHECK 及行数错误可反馈修订；身份、权限、能力、锁和连接问题直接失败。诊断仅返回 SQLSTATE、表/列/约束名及受控解释。
+本地校验通过后，原始 INSERT 候选直接交给 `data_control.dry_run_setup`，在异常子事务内调用正式入口 `apply_setup`；不再改写为 RETURNING 或显式登记调用。触发器登记新增记录，预检强制检查延迟约束并计算登记行数增量，再以专用哨兵回滚业务行及账本。候选的非空、类型、唯一键、外键、CHECK 及行数错误可反馈修订；身份、权限、能力、锁和连接问题直接失败。诊断仅返回 SQLSTATE、表/列/约束名及受控解释。
 
 预检通过不代表正式写入已经成功，也不保证序列值回退或外部副作用被撤销。预检在读取登记基线之前获取共享回收锁，并持有至外层事务结束；该锁阻止独占回收，不串行化共享写入，同用例仍依赖生命周期顺序。正式执行不自动重新规划或重复提交。`data-candidate-N.json` 记录 `attempt`、`error_stage`、`status`、`repaired`；`lifecycle.json` 中的 `planning.repaired` 仅表示修订后通过规划与预检，正式执行结果另看 `execution.setup_status`。确定失败保存为 `FAIL`，网络/超时或未验证响应保存为 `UNCERTAIN`，错误码保存在 `setup_error`；状态分类与工作流报告共用。
 
-升级登记机制须在没有活跃测试和批次时运行 `.\.venv\Scripts\python.exe -B -X utf8 -m tools.install_data_rope`，安装器会核验预检函数可用。真实数据库回滚测试可设置 `E2E_PREFLIGHT_INTEGRATION=1` 后运行 `python -m unittest tests.test_planning_repair.PostgreSQLPreflightTests -v`；测试只使用自建记录，不调用模型。
+升级登记机制须在没有活跃测试和批次时运行 `.\.venv\Scripts\python.exe -B -X utf8 -m tools.install_data_control`，安装器会核验预检函数可用。真实数据库回滚测试可设置 `E2E_PREFLIGHT_INTEGRATION=1` 后运行 `python -m unittest tests.test_planning_repair.PostgreSQLPreflightTests -v`；测试只使用自建记录，不调用模型。
 
-造数使用已有 public 表的显式 `INSERT ... VALUES`；统一由 Data Rope 按登记主键管理归属和清理，不在业务字段中强制写入 UUID，也不生成 DELETE 清理语句。禁止更改既有数据、DDL、CTE 和任意子查询。无法在这个子集内可靠创建和销毁时说明限制，不宣称所有场景都能执行。
+造数默认使用已有 public 表、明确列清单的 `INSERT ... VALUES`。同类批量数据允许 `INSERT INTO public.table (columns) SELECT expressions FROM generate_series(1,N) AS g(i)`，其中 `50 <= N <= 2000`；整份候选（含 VALUES）累计最多 5000 行。数量按原用例需要确定，至少 1000 张可准备 1000 或 1001 张，2000 不是默认目标。仅支持原有常量（SELECT 不支持 DEFAULT）、`i`、`i::bigint`、`base+i`、`i*step`、`base+i*step`、`'前缀'||i` / `'前缀'||i::text` 及可选字符串后缀，也支持 `i::text`。整数常量按大小归为 int4/int8，乘加中间结果按 PostgreSQL 类型提升规则检查两端溢出；显式 id 须为正且不重复，优先省略 id 使用表默认值。
+
+`user_account`、`user_prefs`、`attachment` 禁用序列；所有关联列和写入范围限定列保持固定常量。序列变量列以非字面量标记交给现有归属和范围检查，每句仅校验一次代表行，正式执行前仍重新校验，不跨调用缓存；生成行不进入 `created_rows`，不能作为同一候选后续 INSERT 的新建父记录依据，父记录用 VALUES 创建。`expectedSetupRows` 统计全部 INSERT 实际新增行数，序列按 N 累计，并与回滚预检的登记数核对。数据库执行原始紧凑 SQL，统一由 Data Control 按登记主键管理归属和清理，不在业务字段中强制写入 UUID，也不生成 DELETE。禁止其他查询来源、JOIN、WHERE、UNION、任意子查询、未开放函数、修改既有数据、DDL、CTE 和事务控制。无法在此子集内可靠准备时返回失败。
 
 数据阶段和浏览器阶段共用运行锁；不备份或恢复整库。无法确认浏览器停止或 SQL 清理失败时保留 DIRTY 和残留登记。后台和页面新增统一由数据库触发器登记，修改、删除及级联操作受用例归属检查；附件仍按映射存储目录处理，无法确认回收时不宣称 CLEAN。
 
 旧隔离容器及网络的定向删除脚本位于 `../scenarios/e2e_runner/scripts/remove-isolation.ps1`，仅处理本框架标签与名称同时匹配的资源，保留原应用、原数据库、Redis、命名卷及共用镜像。Docker 引擎不可用时脚本明确失败，不能视为已删除。
 
-## 最小数据挂绳子
+## 测试数据管控（Data Control）
 
-每轮在 `e2e_rope.runs` 建立运行记录。后台 `apply_setup` 和页面连接身份 Hook 仅设置运行/用例上下文，所有实际新增均由触发器向 `e2e_rope.resources` 登记运行 UUID、创建者 UUID、表名、主键与附件元数据。不再存在后台 INSERT 改写器、固定沙箱逐条显式登记或 Waterline 创建包装器。core 写入在活跃测试期间被保护；migration 和 migration_lock 不纳管。
+每轮在 `data_control.runs` 建立运行记录。后台 `apply_setup` 和页面连接身份 Hook 仅设置运行/用例上下文，所有实际新增均由触发器向 `data_control.resources` 登记运行 UUID、创建者 UUID、表名、主键与附件元数据。不再存在后台 INSERT 改写器、固定沙箱逐条显式登记或 Waterline 创建包装器。core 写入在活跃测试期间被保护；migration 和 migration_lock 不纳管。
 
 默认浏览器路径使用已核验的签名请求归属，串行和并行都使用 tagged 运行。旧 owner 封存后，新到达的签名请求由应用 hook 拒绝；不同用例使用独立账号与项目。批次锁用于协调测试批次，DIRTY 残留登记保留，但不会阻止下一批次启动。
 
-使用 PostgreSQL 客户端开启 `ON_ERROR_STOP` 执行 `tools/data_rope.sql` 安装或升级登记机制。升级需等现有测试结束，历史登记的创建者回填为原有运行 UUID。
+使用 PostgreSQL 客户端开启 `ON_ERROR_STOP` 执行 `tools/data_control.sql` 安装或升级登记机制。升级需等现有测试结束，历史登记的创建者回填为原有运行 UUID。
+
+旧版登记 schema 会在同一事务内原地改名，保留运行和资源账本并重建触发器；存在活跃运行或新旧 schema 冲突时拒绝迁移。升级时需同步更新应用 Hook 挂载目录、`DATA_CONTROL_SIGNING_KEY` 并重启应用。
 
 浏览器和回调停止后，按真实外键依赖先清子表再清父表，按登记主键删除当前用例数据；文档结束后清理运行剩余记录。清理连接设置专属清理身份，触发器阻止跨归属级联影响。正常页面删除会将对应账本记录标记为 retired；附件目录信息继续保留供文件回收。成员关系按实际外键及数据库约束核验，不绑定初始看板或列表。
 
-本轮 `data-rope.json` 展示根 ID、登记数、删除数、原本已不存在数、按表统计和残留数。数据库归属台账在结束后保留，供复核。清理出错保留 DIRTY 根记录及资源账本，不报告 CLEAN；`scenario-data.json` 的 `quarantined_runs` 与 `case_leases` 记录旧运行和后续用例的新归属，批次正常结束后释放调度锁。
+本轮 `data-control.json` 展示根 ID、登记数、删除数、原本已不存在数、按表统计和残留数。数据库归属台账在结束后保留，供复核。清理出错保留 DIRTY 根记录及资源账本，不报告 CLEAN；`scenario-data.json` 的 `quarantined_runs` 与 `case_leases` 记录旧运行和后续用例的新归属，批次正常结束后释放调度锁。
 
-页面新增通过数据库触发器登记，覆盖携带连接归属的 ORM 和原生 SQL 插入；应用 Hook 不包装新增方法。附件路径在 INSERT 时保存到独立账本，即使业务行之后被删除，仍可核验并清理文件。外部队列、未携带用例身份的连接及数据库之外的副作用仍需独立核验；`CLEAN` / `remaining=0` 的核验范围是账本纳管资源，不代表所有外部副作用已消失。
+页面新增通过数据库触发器登记，覆盖携带连接归属的 ORM 和原生 SQL 插入；应用 Hook 不包装新增方法。附件路径在 INSERT 时保存到独立账本，即使业务行之后被删除，仍可核验并清理文件。头像和项目背景图的目录历史由 `data_control.media_files` 在本用例记录 INSERT、UPDATE、DELETE 时保存，覆盖换图、清空和删除；历史目录不会随业务 JSON 覆盖而丢失。外部队列、未携带用例身份的连接及数据库之外的副作用仍需独立核验；`CLEAN` / `remaining=0` 的核验范围是账本纳管资源，不代表所有外部副作用已消失。
+
+附件使用 `E2E_ATTACHMENT_ROOT` 指定映射到 Python 宿主的专用存储目录。头像、项目背景图分别配置 `E2E_USER_AVATAR_ROOT`、`E2E_PROJECT_BACKGROUND_ROOT`，或明确配置 `E2E_FILE_STORAGE_CONTAINER`；容器方式仅支持应用已挂载的 `/app/public/user-avatars`、`/app/public/project-background-images`，通过 Docker CLI 在容器内移除账本登记的子目录，需要 Docker 访问权限。只移除本用例登记且未被其他用例或非本用例业务记录引用的目录，拒绝路径穿越和符号链接；不扫描删除整个存储根。缺少配置、挂载不匹配、删除或确认失败会阻止数据库清理并保持 DIRTY。启用前在无活跃运行时执行 `python -m tools.install_data_control`；不能追溯回收升级前未登记的图片，也不涵盖应用在数据库写入失败前产生的未登记孤儿文件。
 
 查看某轮登记：
 
 ```sql
 SELECT table_name, row_id, details
-FROM e2e_rope.resources
+FROM data_control.resources
 WHERE run_id = '对应的轮次 UUID'
 ORDER BY table_name, row_id;
 ```
@@ -236,17 +246,23 @@ SQL 规划不预载固定表结构；OpenCode 自行选择并调用 `db table` �
 `db table` 仅压缩交给模型的列定义：保留 `name/type/nullable`，省略其他空属性、`identity=NO`、`generated=NEVER`。省略 `default` 表示未声明数据库默认值，其他被省略的可选属性表示 null；显式 SQL 默认表达式、长度、精度及 scale=0 保留。内部完整结构、样本（含 null）、约束／外键和表清单均不改变。
 `test-user` 和 `reference-ids` 分别提供测试账号信息和单表最多五行的数字关系键。
 `chat2db_cli` 只开放指定目标的只读探查。`version`、`status` 和 `--help` 仍由官方 CLI 提供。
-当结构和本用例样本不足以确认应用私有格式时，OpenCode 可自主调用独立的 `app_probe` 工具。`action=catalog` 可带 `resource=card` 或 `resource=list`，只返回对应目录和相关历史；不传则返回全部。参数拒绝错误附带可直接解析的正确 JSON 调用示例，示例 ID 需替换为本用例真实 ID；由模型选择操作和次数，宿主不因样本为空自动探查，也不提供活动 JSON 模板。创建时 `id` 为本用例父列表／看板 ID，修改／删除时为目标 ID，`values` 仅接受目录中的字段；卡片跨列表移动需提供本用例 `listId` 和 `position`。
-API 探查使用当前用例沙箱身份，宿主私下注入认证和 `e2eRopeOwner`，先核验 Hook 与数据库身份、目标和引用归属，再调用正常业务接口。仅开放当前用例模式，旧显式资源范围模式拒绝写入探查；不允许任意 URL、请求头、凭据、上传或外部动作。现有 Hook 在事务内登记新增记录。模型默认只收到目标 ID／存在状态、新增登记及精简格式字段（如 `type/scope/data`），不返回完整 API 响应、全量前后快照或 session 登记；完整证据仍保存在本地 `app-probe.json`。只删除包装层无意义的空字段，业务 JSON `data` 的 null、空对象及嵌套结构原样保留。样本沿用上述体积限制，不保证覆盖全部 UPDATE、DELETE 或外部副作用。
-探查会真实改变本用例数据，产生的记录留到统一清理；模型须将其计入最终场景数量，不能重复造数或删除后续测试需要的基座。`expectedSetupRows` 仍仅统计后续 SQL 的显式新增行。活动格式在 `new_records` 中直接返回；仅需更多详情时才用 `action=observe` 加 `table`、`id`，`catalog` 返回精简历史摘要。收到 `PROBE_UNCERTAIN` 后必须停止所有工具调用，立即输出 `{"status":"FAIL","reason":"具体失败原因"}`；宿主仍拒绝未确认状态下的 READY 方案，跨规划修订有效。每用例最多 12 次写入探查，规划工具合计仍最多 40 次调用，所有探查资源复用现有用例登记和清理机制。
+当结构和本用例样本不足以确认应用私有格式时，OpenCode 可自主调用独立的 `api-probe` 工具。`action=catalog` 可带 `resource=card` 或 `resource=list`，只返回对应目录和相关历史；不传则返回全部。参数拒绝错误附带可直接解析的正确 JSON 调用示例，示例 ID 需替换为本用例真实 ID；由模型选择操作和次数，宿主不因样本为空自动探查，也不提供活动 JSON 模板。创建时 `id` 为本用例父列表／看板 ID，修改／删除时为目标 ID，`values` 仅接受目录中的字段；卡片跨列表移动需提供本用例 `listId` 和 `position`。
+API 探查使用当前用例沙箱身份，宿主私下注入认证和 `dataControlOwner`，先核验 Hook 与数据库身份、目标和引用归属，再调用正常业务接口。仅开放当前用例模式，旧显式资源范围模式拒绝写入探查；不允许任意 URL、请求头、凭据、上传或外部动作。现有 Hook 在事务内登记新增记录。模型默认只收到目标 ID／存在状态、新增登记及精简格式字段（如 `type/scope/data`），不返回完整 API 响应、全量前后快照或 session 登记；完整证据仍保存在本地 `api-probe.json`。只删除包装层无意义的空字段，业务 JSON `data` 的 null、空对象及嵌套结构原样保留。样本沿用上述体积限制，不保证覆盖全部 UPDATE、DELETE 或外部副作用。
+探查会真实改变本用例数据，产生的记录留到统一清理；模型须将其计入最终场景数量，不能重复造数或删除后续测试需要的基座。`expectedSetupRows` 仍仅统计后续 SQL 的实际新增行（含序列生成行）。活动格式在 `new_records` 中直接返回；仅需更多详情时才用 `action=observe` 加 `table`、`id`，`catalog` 返回精简历史摘要。收到 `PROBE_UNCERTAIN` 后必须停止所有工具调用，立即输出 `{"status":"FAIL","reason":"具体失败原因"}`；宿主仍拒绝未确认状态下的 READY 方案，跨规划修订有效。每用例最多 12 次写入探查，规划工具合计仍最多 40 次调用，所有探查资源复用现有用例登记和清理机制。
 本机便携 CLI 位于 `.tools/chat2db/0.2.1/chat2db.exe`；其他位置可用
 `CHAT2DB_CLI_EXECUTABLE` 指定。项目技能的上游来源为
 https://github.com/OtterMind/Chat2DB-CLI/tree/v0.2.1/skill 。
 按需探查使用 HTTP 服务，独立于桌面 CLI 运行时。探查证据不足时返回 FAIL。
 
-每个候选先在独立数据库阶段运行，只注册 `chat2db_cli` 和 `app_probe`，不注册浏览器工具或技能。只有真实表结构、约束和样本仍无法确认 SQL 所需的具体数量、枚举或配置阈值，且确需页面证据时，Agent 才能返回 `NEED_BROWSER`，说明非空 `reason`、`missing_fact`、`browser_goal` 和 `inspected_tables`。表名必须属于宿主实际成功探查的表；前端校验提示、跳转、样式和被测交互不构成升级依据。评估 Agent 契约不变。
+每个候选先在独立数据库阶段运行，只注册 `chat2db_cli` 和 `api-probe`，不注册浏览器工具或技能。只有真实表结构、约束和样本仍无法确认 SQL 所需的具体数量、枚举或配置阈值，且确需页面证据时，Agent 才能返回 `NEED_BROWSER`，说明非空 `reason`、`missing_fact`、`browser_goal` 和 `inspected_tables`。表名必须属于宿主实际成功探查的表；前端校验提示、跳转、样式和被测交互不构成升级依据。评估模块契约不变。
 宿主最多升级一次：在 `opencode-<id>/browser/` 开启浏览器阶段，传入第一阶段实际工具证据，复用同一个数据库工具、API 探查对象和用例归属，不重复造数；最终仍只接受 READY/FAIL。第二阶段须加载 `chat2db-cli`、`agent-browser` 技能，并通过 `browser_cli args=["skills","get","core"]` 读取规划指南。第一阶段的时间、40 次工具调用及 24 个模型步骤预算都不会因升级重置；未确认的 API 写入会阻止升级及后续工具调用。
 规划期读取指南只运行 CLI 的指南命令，不启动 Chrome 或登录；完整实时 core 原文及 SHA-256 保存在 `core-guide.json` 和技能溯源中，模型只收到约 700 字的规划用法摘要。首次页面命令才以本用例账号启动浏览器，有目标看板时直接导航该目标，不再先打开首页；初始目标和后续导航均核对站点及对象归属。
+
+浏览器前置准备读取真实 CLI core 指南并保留完整 `core-guide.json`，模型收到 `tools/opencode_browser/core_guide.txt` 的正式操作摘要；原文和摘要分别保留 SHA-256，规划摘要仍独立保持只读规则。同一用例的前置经校验 READY 且工具桥确认关闭后，正式任务核对运行/用例身份、skill 原文件与副本、已留证原文和摘要 hash，将摘要直接内嵌到新任务中；`execution/guide-provenance.json` 记录继承来源与 hash，不伪装成正式阶段重新加载，不跨用例复用。文件改变或缺少已验证前置时拒绝启动正式执行。两阶段仍各有独立预算，正式执行先观察页面取得新引用。`get html` 在规划与正式阶段均先将完整 CLI 输出及 SHA-256 保存为 `html-*.json`，返回 `evidence_ref`、`total_chars`、`truncated` 和不超过 `min(BROWSER_SNAPSHOT_CHARS, 6000)` 字符的正文；超限附加 `guidance` 提示缩小局部选择器，或用单个属性/文本继续查证。截断不证明目标不存在，证据路径供人工复核而非开放任意文件读取。快照及 `network request <id>` 的原有返回预算保持不变。
+
+正式执行可用 `browser_cli args=["download","<触发下载的目标>"]` 替代导出步骤的那一次点击；路径固定在当前用例证据目录 `downloads/`。宿主在浏览器启动时设置下载目录，通过原生 click 触发一次真实下载并等待完成文件；这避开已安装 agent-browser 0.39.1 原生 download 的 Windows 路径取消问题，保留浏览器实际保存的文件名。回执包含扩展名、字节数、文本预览或 ZIP/TGZ/TAR.GZ 文件名列表；原件和摘要通过 file_ref/evidence_ref 关联到正式检查。摘要最多 min(BROWSER_SNAPSHOT_CHARS,6000) 字符，文本和归档扫描上限 8 MiB、归档列表最多 1000 项；归档仅列名、不解包。仅完整扫描时返回精确行数，CSV 数据行数按逻辑记录统计；超限、编码不支持或归档损坏会明确标记，较大文件的 SHA-256 不作伪造。下载失败后依据现场留证，不自动重做触发动作。准备和数据规划阶段保持原有权限。
+
+宿主页面留证优先使用 snapshot -c；仅快照命令返回 BROWSER_COMMAND_FAILED 时，以必需的 URL 和非空截图降级留证，并补充可用的标题及原局部选择器（未指定时为 header）文本。observation-XXX.txt 和准备/验收回执明确包含 snapshot_unavailable、snapshot_error、observation_method 与 fallback_text；局部摘要上限为 min(BROWSER_SNAPSHOT_CHARS,6000)，不会冒充完整无障碍快照或生成元素引用。标题/局部文本缺失可留痕，启动错误、命令超时、URL/截图失败仍报错；来源门禁和原始验收标准保持。正式动作可用明确 CSS、find text、get title/get count 继续核查。
 规划和正式执行共用网络列表投影：`network requests`（可带 `--filter`）只返回请求 ID、方法、状态、URL 和资源类型，保留失败及截断状态，移除 lifecycle 和请求级详情字段；完整原文留在 `network-requests-*.json` 并返回 `evidence_ref`。`network request <id>` 仍返回完整请求响应详情。未知列表结构明确报错，不能将其静默变为空列表。禁止网络拦截、响应模拟、任意脚本或读取认证存储；当前显示条数不能直接当分页上限。
 浏览器证据仍在 `opencode-<id>/browser-probe/`，含 CLI 记录和截图，保持既有断点恢复路径。两阶段各自保存事件、执行结果和技能溯源，根目录保存合并事件及阶段摘要；每个模型请求只统计一次。探查浏览器及回调必须确认停止后才能继续造数或数据回收。正式测试继续使用独立会话和阶段预算，按原始步骤重新执行和验收，不计入规划探查结果。
 未加载 skill、事件错误、输出不完整、JSON 或字段不合法时不会执行候选 SQL；但此前主动调用 API 探查可能已创建本用例数据，仍须走统一清理。超时终止本次进程树。API 探查结果未确认时也禁止继续执行候选 SQL。
@@ -270,20 +286,20 @@ OpenCode 返回的每个模型步骤用量计入现有统计；未提供的字�
 | `workflow/graph.py`、`workflow/nodes/` | Graph 路由与输入、评估、测试、清理、报告节点 |
 | `workflow/data_lifecycle.py`、`workflow/data_request.py` | 后台数据准备、配对 SQL 登记和完整需求组装 |
 | `workflow/scenario_data.py` | 文档沙箱租约、逐用例清理与 DIRTY 隔离 |
-| `agents/` | 场景可执行性评估与只读候选计划 |
+| `tools/scenario_evaluator.py` | 场景评估模块：可执行性评估与只读候选计划 |
 | `tools/browser_session.py`、`tools/browser_evidence.py` | 浏览器会话、登录、观察和收尾 |
 | `tools/opencode_browser.py`、`tools/testerarmy_browser.py` | 两种成熟浏览器执行器的适配 |
 | `tools/tool_bridge.py`、`tools/opencode_tool_bridge.py` | 本地 HTTP 传输与 OpenCode 共用工具协议 |
 | `tools/direct_environment.py` | 应用配置、Chat2DB 连接与数据库元数据 |
 | `tools/case_data_queries.py` | 用例归属行数、父记录校验与参考记录查询 |
 | `tools/board_queries.py` | 看板候选及成员分配查询，供场景规划和运行时核验使用 |
-| `runtime/run_resources.py` | 应用锁、并行批次与 Data Rope 资源生命周期 |
+| `runtime/run_resources.py` | 应用锁、并行批次与 Data Control 资源生命周期 |
 | `tools/direct_data.py`、`tools/sql_policy.py` | 数据方案、执行与结果核验，以及受支持的 SQL 子集 |
 | `parsers/`、`runtime/`、`prompts/` | 原文解析、报告与运行记录、提示词 |
 
-依赖方向：`main → runtime/assembly → workflow → agents/tools`；`schemas` 和 `contracts` 提供双方共用的格式与校验，工具适配器不依赖 Graph 节点。数据准备由 Graph 调用 `workflow/data_lifecycle.py`；文档作用域持有沙箱租约，用例负责自身数据准备，收尾由归属账本回收。SQL 生成器负责候选，`DirectDataAgent` 负责现有校验、执行和清理，不再套一层纯转发的 DataAgent。
+依赖方向：`main → runtime/assembly → workflow → tools`；`schemas` 和 `contracts` 提供双方共用的格式与校验，工具适配器不依赖 Graph 节点。数据准备由 Graph 调用 `workflow/data_lifecycle.py`；文档作用域持有沙箱租约，用例负责自身数据准备，收尾由归属账本回收。SQL 生成器负责候选，`DirectDataAgent` 负责现有校验、执行和清理，不再套一层纯转发的 DataAgent。
 
-单进程与并行入口均使用逐用例沙箱；并行入口按独立账号分配文档，由执行器逐条创建靶子、执行和清理。
+单进程与并行入口均使用逐用例沙箱；并行入口按独立账号分配文档，由执行器逐条准备前置目标数据、执行和清理。
 
 流程图导出：`.\.venv\Scripts\python.exe -B -X utf8 -m workflow.export_graph`。
 
@@ -299,7 +315,7 @@ OpenCode 返回的每个模型步骤用量计入现有统计；未提供的字�
 
 正式浏览器阶段使用条件式工具引导：已有观察显示操作无进展时，按缺口检查元素属性或局部 HTML，不机械地反复查询 URL、快照和网络，也不反复提交相同输入。合理等待和针对性核查后及时按事实记录验收；原文多组输入须逐组留证。`browser_cli` 描述同步说明局部 DOM/属性及网络精简列表、单条完整详情的用法。
 
-宿主只在正式浏览器执行器中附加可选 `host_hint`，不改真实观察、权限或验收结果。同一参数的快照、文本或网络列表连续三次无变化时提醒重新评估目标、缺少的事实及获准工具，每三次限频；穿插无效果动作不清零，快照变化或成功记录/切换身份后重置。前置准备和正式执行分别初始化；剩余时间不足阶段预算 20% 且仍有未记录项时提醒收尾，按预算 5% 的时间间隔限频。该提醒基于真实剩余时间，不把工具调用次数当成模型轮数，也不保证模型一定在轮数上限前结束。
+正式浏览器执行器实时增量读取 OpenCode 的 `step_start` 事件统计真实模型轮数，前置准备和正式执行分别清零；40 轮预算下，在第 28、35 轮且仍有未记录项时，通过工具回执或报错提示剩余轮数，优先调用对应记录工具留证。stdout 使用系统临时文件及独立读句柄，不与 `communicate()` 竞争读取管道，保留完整输出、取消时的部分日志及具体原因。自上次成功记录准备/验收结果或切换身份以来，每累计 10 次 `get`、`snapshot`、`is`、`network` 只读探查附加一次通用自省提醒，改变选择器、输出或插入点击不会清零；该计数不声称业务没有进展，也不自动中止或判定 PASS/FAIL。原精确参数/输出 hash 重复检测已删除。阶段剩余时间不足 20% 时仍提醒收尾，按预算 5% 的时间间隔限频。已确认预期应及时逐项记录，禁止为诊断而执行原文未授权的逆向操作或替换输入；原文要求的多次切换、多组输入仍正常执行。提醒不改权限和验收标准，也不保证模型一定在轮数上限前结束。
 
 详细调试默认开启。每个节点输出输入状态、状态更新、耗时和真实的下一步分支；模型调用输出 System Prompt、输入、最终回复及结构化判断；浏览器输出命令、真实反馈和观察；数据阶段输出 SQL 候选的程序校验、实际创建行数、残留与恢复检查。异常保留代码调用栈，不记录局部变量。模型部分展示返回的判断依据、公开决策摘要，不采集私有思考字段或流式思考事件。
 
@@ -343,7 +359,7 @@ $env:E2E_CASE_DATA_INTEGRATION='1'
 
 每个用例的 `opencode-browser/skill-provenance.json` 保存 skill 的 SHA-256、原生加载结果和核心指南摘要；`events.json` 保存公开工具执行记录。
 前置准备和每项原文预期都有框架现场采集的截图与文本证据；只返回“通过”不会被采纳。
-数据生成、逐用例靶子准备、SQL 校验及最终清理继续使用已有链路。
+数据生成、逐用例前置目标数据准备、SQL 校验及最终清理继续使用已有链路。
 
 
 测试使用系统临时目录，不在项目目录保存临时副本或数据库导出。仓库中的 SQL 仅用于数据库迁移；文档运行记录位于报告的 `document_run` 字段。

@@ -192,7 +192,7 @@ class LiveRegistrationOwnershipTests(TestCase):
     def check_parents(self, table, values):
         from contracts.data_plan import sql_literal
         return DirectEnvironment().query(
-            "SELECT e2e_rope.check_parents('public.%s'::regclass::oid,%s,%s::jsonb,'%s'::uuid,'%s'::uuid)::text;"
+            "SELECT data_control.check_parents('public.%s'::regclass::oid,%s,%s::jsonb,'%s'::uuid,'%s'::uuid)::text;"
             % (table, sql_literal(table), sql_literal(json.dumps(values)), OWNER, CASE))
 
     def test_registration_creator_placeholder_is_allowed(self):
@@ -235,7 +235,7 @@ BEGIN
     INSERT INTO public.project (name,created_by_id) VALUES ('{root_id}',{int(existing)});
     RAISE EXCEPTION 'OWNERSHIP_GUARD_DID_NOT_FIRE';
   EXCEPTION WHEN OTHERS THEN
-    IF SQLERRM NOT LIKE 'ROPE_FOREIGN_PARENT:%' THEN RAISE; END IF;
+    IF SQLERRM NOT LIKE 'DATA_CONTROL_FOREIGN_PARENT:%' THEN RAISE; END IF;
   END;
 END $probe$;""", context)
         finally:
@@ -284,12 +284,12 @@ BEGIN
   CREATE TEMP TABLE e2e_case_fk_probe (id bigint,
       user_id bigint REFERENCES pg_temp.user_account(id)) ON COMMIT DROP;
   BEGIN
-    PERFORM e2e_rope.check_parents('pg_temp.e2e_case_fk_probe'::regclass::oid,
+    PERFORM data_control.check_parents('pg_temp.e2e_case_fk_probe'::regclass::oid,
         'e2e_case_fk_probe', jsonb_build_object('id',1,'user_id',{target['user_id']}),
         '{root_id}'::uuid,'{child.run_id}'::uuid);
     RAISE EXCEPTION 'SCHEMA_GUARD_DID_NOT_FIRE';
   EXCEPTION WHEN OTHERS THEN
-    IF SQLERRM NOT LIKE 'ROPE_UNSUPPORTED_PARENT:%' THEN RAISE; END IF;
+    IF SQLERRM NOT LIKE 'DATA_CONTROL_UNSUPPORTED_PARENT:%' THEN RAISE; END IF;
   END;
 END $schema_probe$;""", child)
             env.validate_worker_row('card', {'board_id': target['board_id'],

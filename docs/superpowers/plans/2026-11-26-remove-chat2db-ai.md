@@ -2,7 +2,7 @@
 
 User authorized removing the independent Chat2DB AI path completely before discussing OpenCode autonomy.
 
-Scope: remove the SQL-generator selector and fallback, Chat2DB plan generation/repair/SSE/AI execution, model forwarding transport, AI-only config and prompt, and their tests/documentation. Keep Chat2DB connection/authentication and direct database HTTP APIs used by OpenCode tools and Data Rope. Keep the current OpenCode agent, permissions and lifecycle unchanged. Subsequent generic schema work removes host-authored business JSON.
+Scope: remove the SQL-generator selector and fallback, Chat2DB plan generation/repair/SSE/AI execution, model forwarding transport, AI-only config and prompt, and their tests/documentation. Keep Chat2DB connection/authentication and direct database HTTP APIs used by OpenCode tools and Data Control. Keep the current OpenCode agent, permissions and lifecycle unchanged. Subsequent generic schema work removes host-authored business JSON.
 
 Implementation: make generator injection mandatory in DirectDataAgent; build OpenCodeSQLGenerator unconditionally; reduce Chat2DBClient to its database HTTP connection adapter; remove unreachable data-context fallback. Remove deprecated config keys from .env.example and local .env without exposing credentials. Update dependent fixtures and examples, leaving historical reports untouched.
 

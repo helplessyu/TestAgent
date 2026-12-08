@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 from parsers.markdown_parser import read_scenario
 from runtime.state_store import write_json
 from schemas import Assessment, BrowserResult, CaseResult, RunContext
-from tools.data_rope import DataRope
+from tools.data_control import DataControl
 from tools.direct_environment import DirectEnvironment
 
 
@@ -47,7 +47,7 @@ def checkpoint_lock(path):
 
 
 def database_identity(environment):
-    value = json.loads(environment.query('SELECT e2e_rope.parallel_identity()::text;'))
+    value = json.loads(environment.query('SELECT data_control.parallel_identity()::text;'))
     return {key: value[key] for key in ('installation', 'database_oid')}
 
 
@@ -146,11 +146,11 @@ class CaseCheckpoint:
 def recover_owner(environment, owner, directory, pending):
     owner = str(UUID(owner))
     saved = json.loads(environment.query("SELECT coalesce((SELECT json_build_object('status',result->>'status') "
-                        f"FROM e2e_rope.runs WHERE id='{owner}'::uuid),'{{}}'::json)::text;"))
+                        f"FROM data_control.runs WHERE id='{owner}'::uuid),'{{}}'::json)::text;"))
     if not saved or saved.get('status') == 'CLEAN':
         return
-    rope = DataRope(environment, RunContext(owner, 'resume-cleanup', Path(directory)))
-    rope.quarantine('用例级断点恢复：封存中断运行后清理已登记资源')
+    data_control = DataControl(environment, RunContext(owner, 'resume-cleanup', Path(directory)))
+    data_control.quarantine('用例级断点恢复：封存中断运行后清理已登记资源')
     if pending and pending['owner'] == owner:
         root = Path(pending['artifacts_dir'])
         paths = [root / 'browser-state.json', *sorted(root.glob('opencode-*/browser-probe/browser-state.json'))]
@@ -164,8 +164,8 @@ def recover_owner(environment, owner, directory, pending):
             browser = AgentBrowserEvidence(environment.ensure())
             browser.session, browser.started = state['session'], True
             browser.close()
-    rope._cleanup_files()
-    result = json.loads(environment.query(f"SELECT e2e_rope.cleanup_resources('{owner}'::uuid,NULL::uuid)::text;"))
+    data_control._cleanup_files()
+    result = json.loads(environment.query(f"SELECT data_control.cleanup_resources('{owner}'::uuid,NULL::uuid)::text;"))
     if result.get('status') != 'CLEAN' or result.get('remaining') != 0:
         raise RuntimeError('中断用例清理未通过，未启动重跑')
 
@@ -192,7 +192,7 @@ def recover_checkpoints(options):
             raise ValueError('断点与当前数据库身份不一致，未清理或重跑')
         owners = {owner for _, data in records for owner in data['owners']}
         active = set(json.loads(environment.query("SELECT coalesce(json_agg(id),'[]'::json)::text "
-                                                  "FROM e2e_rope.runs WHERE closed_at IS NULL;")))
+                                                  "FROM data_control.runs WHERE closed_at IS NULL;")))
         if not active <= owners:
             raise RuntimeError('存在不属于这些断点的活跃运行，未清理或重跑')
         lock = environment.resources.lock
@@ -208,7 +208,7 @@ def recover_checkpoints(options):
                                 if item and item['owner'] == owner), None)
                 recover_owner(environment, owner, evidence, pending)
         if batch:
-            batches = json.loads(environment.query("SELECT coalesce(json_agg(id),'[]'::json)::text FROM e2e_rope.parallel_batch;"))
+            batches = json.loads(environment.query("SELECT coalesce(json_agg(id),'[]'::json)::text FROM data_control.parallel_batch;"))
             if batch['id'] in batches:
                 environment.resources.parallel_batch(batch['id'], start=False)
         if lock_value is not None and lock.exists():

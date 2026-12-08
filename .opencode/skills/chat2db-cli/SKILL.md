@@ -1,6 +1,6 @@
 ---
 name: chat2db-cli
-description: Inspect this project's configured database through chat2db_cli and obtain case-owned format evidence through app_probe.
+description: Inspect this project's configured database through chat2db_cli and obtain case-owned format evidence through api-probe.
 metadata:
   version: "0.2.1-project.4"
   upstream-version: "0.2.1"
@@ -24,7 +24,7 @@ Choose tables/operations yourself. Follow the caller's SQL and ownership contrac
 - `["test-user","--json"]`: public test identity facts.
 - `["reference-ids","<table>","--json"]`: at most five current-case rows; no additional options.
 
-## app_probe
+## api-probe
 
 When database evidence is insufficient, optionally query `catalog` (with `resource=card/list` for one resource, or omit it for all), then choose normal create/update/delete operations. Parameter rejections include valid JSON examples. Inline new-record format fields are actual observations; use `observe(table,id)` only for additional detail. Account for probe records in scenario counts and preserve fixtures needed by the test.
 

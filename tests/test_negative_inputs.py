@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 from runtime.case_pages import validate_case_page
 from schemas import RunContext
-from tools.app_probe import ApplicationProbe
+from tools.api_probe import APIProbe
 
 
 OWNER = '11111111-1111-4111-8111-111111111111'
@@ -26,8 +26,8 @@ class NegativeInputTests(TestCase):
         self.addCleanup(self.db.close)
         self.db.executescript("""
             ATTACH DATABASE ':memory:' AS public;
-            ATTACH DATABASE ':memory:' AS e2e_rope;
-            CREATE TABLE e2e_rope.resources
+            ATTACH DATABASE ':memory:' AS data_control;
+            CREATE TABLE data_control.resources
                 (run_id TEXT, creator_run_id TEXT, table_name TEXT, row_id INTEGER, retired BOOLEAN);
         """)
         for table in ('card', 'board', 'project', 'label'):
@@ -46,7 +46,7 @@ class NegativeInputTests(TestCase):
     def row(self, table, row_id, *, creator=None, owner=OWNER, retired=False):
         self.db.execute(f'INSERT INTO public."{table}" VALUES (?)', (row_id,))
         if creator is not None:
-            self.db.execute('INSERT INTO e2e_rope.resources VALUES (?,?,?,?,?)',
+            self.db.execute('INSERT INTO data_control.resources VALUES (?,?,?,?,?)',
                             (owner, creator, table, row_id, retired))
 
     def test_absent_resource_pages_are_valid_negative_inputs(self):
@@ -111,8 +111,8 @@ class NegativeInputTests(TestCase):
     def test_other_case_deleted_resource_is_not_an_unclaimed_negative_input(self):
         for owner, creator in ((OWNER, OTHER), (OTHER, CASE)):
             with self.subTest(owner=owner, creator=creator):
-                self.db.execute('DELETE FROM e2e_rope.resources')
-                self.db.execute('INSERT INTO e2e_rope.resources VALUES (?,?,?,?,?)',
+                self.db.execute('DELETE FROM data_control.resources')
+                self.db.execute('INSERT INTO data_control.resources VALUES (?,?,?,?,?)',
                                 (owner, creator, 'card', 99, True))
                 with self.assertRaises(ValueError):
                     validate_case_page(self.environment, self.context, BASE + '/cards/99', BASE)
@@ -132,7 +132,7 @@ class NegativeInputTests(TestCase):
             validate_case_page(self.environment, self.context, 'https://other.test/cards/99', BASE)
 
     def test_planning_observation_still_requires_registered_targets(self):
-        probe = ApplicationProbe(self.environment, self.context)
+        probe = APIProbe(self.environment, self.context)
         for table in ('card', 'board', 'project', 'label'):
             with self.subTest(table=table):
                 result = probe.run({'action': 'observe', 'table': table, 'id': '99'})
@@ -140,12 +140,12 @@ class NegativeInputTests(TestCase):
 
     def test_observation_cannot_read_an_existing_foreign_record(self):
         self.row('label', 71)
-        result = ApplicationProbe(self.environment, self.context).run(
+        result = APIProbe(self.environment, self.context).run(
             {'action': 'observe', 'table': 'label', 'id': '71'})
         self.assertFalse(result['ok'])
 
     def test_probe_writes_still_require_live_owned_targets_and_parents(self):
-        probe = ApplicationProbe(self.environment, self.context)
+        probe = APIProbe(self.environment, self.context)
         for table in ('card', 'board', 'label'):
             with self.subTest(table=table), self.assertRaises(ValueError):
                 probe._owned(table, '99')

@@ -211,12 +211,30 @@ class CaseCheckpointTests(TestCase):
         order = Mock()
         order.attach_mock(env.query, 'query')
         with patch('tools.browser_evidence.AgentBrowserEvidence') as browser, \
-                patch('tools.data_rope.DataRope._cleanup_files') as files:
+                patch('tools.data_control.DataControl._cleanup_files') as files:
             order.attach_mock(browser.return_value.close, 'stop_browser')
             order.attach_mock(files, 'files')
             recover_owner(env, owner, self.root, pending)
         self.assertEqual([call[0] for call in order.mock_calls], ['query', 'query', 'stop_browser', 'files', 'query'])
         self.assertIn('quarantine_run', env.query.call_args_list[1].args[0])
+
+    def test_unconfirmed_recovered_browser_prevents_data_cleanup(self):
+        from tools.browser_evidence import AgentBrowserEvidence, BrowserCommandError
+        owner = '22222222-2222-4222-8222-222222222222'
+        pending = {'run_id': owner, 'owner': owner, 'artifacts_dir': str(self.root)}
+        (self.root / 'browser-state.json').write_text(json.dumps({'run_id': owner, 'session': 'old-session'}))
+        with patch('tools.browser_evidence.shutil.which', return_value='agent-browser'):
+            browser = AgentBrowserEvidence({})
+        browser.command = Mock(side_effect=BrowserCommandError(['close'], 'BROWSER_COMMAND_TIMEOUT'))
+        env = Mock()
+        env.query.side_effect = ['{"status":null}', '{"run_id":"' + owner + '","status":"DIRTY"}']
+        with patch('tools.browser_evidence.AgentBrowserEvidence', return_value=browser), \
+                patch('tools.data_control.DataControl._cleanup_files') as files:
+            with self.assertRaisesRegex(RuntimeError, 'BROWSER_STOP_NOT_CONFIRMED'):
+                recover_owner(env, owner, self.root, pending)
+        self.assertTrue(browser.started)
+        files.assert_not_called()
+        self.assertEqual(env.query.call_count, 2)
 
     def test_main_resume_runs_only_interrupted_case_from_start(self):
         data = MemoryData()

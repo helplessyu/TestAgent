@@ -38,4 +38,4 @@ def setup_result_uncertain(error):
     return (isinstance(error, TimeoutError) or (isinstance(error, IntegrationError) and error.code in {
         'NETWORK_ERROR', 'STREAM_ERROR', 'MISSING_SQL_EXECUTION_RESULT', 'INCOMPLETE_SQL_EXECUTION',
         'INVALID_EVENT', 'INVALID_METADATA_RESULT', 'HTTP_500', 'HTTP_502', 'HTTP_503', 'HTTP_504'})
-        or (isinstance(error, RuntimeError) and str(error) == 'ROPE_SETUP_NOT_VERIFIED'))
+        or (isinstance(error, RuntimeError) and str(error) == 'DATA_CONTROL_SETUP_NOT_VERIFIED'))

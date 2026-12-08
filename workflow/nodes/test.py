@@ -20,9 +20,10 @@ def execute_test(state, services):
             data = {**data, 'board_target': {**target, **prepared, 'board_id': target['board_id']}}
             if services.scope.sandbox is not None:
                 data['sandbox'] = {'target': target,
-                    'rules': '本沙箱数据已在后台为当前用例独立创建。删除/修改仅操作本用例数据，缺失靶子则记录前置失败，禁止通过页面补造数据；创建功能必须由页面执行。用例结束按登记主键统一回收。'}
+                    'rules': '本沙箱数据已在后台为当前用例独立创建。删除/修改仅操作本用例数据，缺失前置目标数据则记录前置失败，禁止通过页面补造数据；创建功能必须由页面执行。用例结束按登记主键统一回收。'}
                 data['actor'] = {'user_id': target['user_id'], 'protected': False,
-                    'rules': '默认可用账号为本用例新建，尚不表示浏览器已登录；可按原始步骤修改或删除，所有业务关联也必须属于本用例。'}
+                    'is_admin': False, 'project_role': 'project_manager', 'board_role': 'editor',
+                    'rules': '默认可用账号为本用例新建的非全站管理员（is_admin=false），已是默认项目的 project_manager 和默认看板的 editor，尚不表示浏览器已登录；可按原始步骤修改或删除，所有业务关联也必须属于本用例。'}
         services.store.write('browser-input.json', {
             'run_id': services.run_id, 'source_hash': state['input']['source_hash'],
             'case': state['input']['case'], 'test_data': data})

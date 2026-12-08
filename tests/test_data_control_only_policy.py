@@ -7,19 +7,19 @@ from unittest.mock import patch
 from schemas import RunContext, PreparedData
 from tools.direct_data import DirectDataAgent
 from unittest.mock import Mock
-from tools.sql_policy import validate_data_plan, rope_teardown_sql
+from tools.sql_policy import validate_data_plan, data_control_teardown_sql
 from tools.direct_environment import DirectEnvironment
 
 RUN = '11111111-1111-4111-8111-111111111111'
 
-class RopeOnlyPolicyTests(unittest.TestCase):
-    def test_any_table_can_use_rope_without_business_uuid(self):
+class DataControlOnlyPolicyTests(unittest.TestCase):
+    def test_any_table_can_use_data_control_without_business_uuid(self):
         for table, columns, values in [('card_label', 'id,card_id,label_id', '3,1,2'),
                                         ('label', 'id,name', "2,'normal label'")]:
             with self.subTest(table=table):
                 checker = Mock()
                 plan = {'setupSql': f'INSERT INTO public.{table} ({columns}) VALUES ({values});',
-                        'teardownSql': rope_teardown_sql(RUN), 'expectedSetupRows': 1}
+                        'teardownSql': data_control_teardown_sql(RUN), 'expectedSetupRows': 1}
                 result = validate_data_plan(plan, RUN, {table}, row_validator=checker)
                 self.assertEqual(result['tables'], [table])
                 self.assertNotIn('ownership', result)
@@ -28,7 +28,7 @@ class RopeOnlyPolicyTests(unittest.TestCase):
     def test_more_than_100_rows_are_allowed(self):
         values = ','.join(f"('label-{i}')" for i in range(105))
         plan = {'setupSql': f'INSERT INTO public.label (name) VALUES {values};',
-                'teardownSql': rope_teardown_sql(RUN), 'expectedSetupRows': 105}
+                'teardownSql': data_control_teardown_sql(RUN), 'expectedSetupRows': 105}
         result = validate_data_plan(plan, RUN, {'label'})
         self.assertEqual(result['expected_rows'], 105)
         with self.assertRaises(ValueError):
@@ -38,7 +38,7 @@ class RopeOnlyPolicyTests(unittest.TestCase):
         plan = {'setupSql': f"INSERT INTO public.label (name) VALUES ('{RUN}');",
                 'expectedSetupRows': 1}
         for teardown in [f"DELETE FROM public.label WHERE name='{RUN}';",
-                         rope_teardown_sql('22222222-2222-4222-8222-222222222222')]:
+                         data_control_teardown_sql('22222222-2222-4222-8222-222222222222')]:
             with self.subTest(teardown=teardown), self.assertRaises(ValueError):
                 validate_data_plan({**plan, 'teardownSql': teardown}, RUN, {'label'})
 
@@ -48,20 +48,20 @@ class RopeOnlyPolicyTests(unittest.TestCase):
         env.query = Mock(side_effect=['["label"]', '{"ownedRows":1,"digest":"changed"}'])
         self.assertEqual(env.stats(RUN)['ownedRows'], 1)
         sql = env.query.call_args.args[0]
-        self.assertIn('e2e_rope.resources', sql)
+        self.assertIn('data_control.resources', sql)
         self.assertIn('creator_run_id', sql)
         self.assertNotIn('position(', sql)
 
     def test_cleanup_failure_never_falls_back_to_generated_delete(self):
         with TemporaryDirectory() as tmp:
             env = Mock()
-            env.resources.cleanup_rope.return_value = None
+            env.resources.cleanup_data_control.return_value = None
             agent = DirectDataAgent(env, Mock())
             context = RunContext(RUN, 'case', Path(tmp))
             agent.plans['plan'] = {'context': context, 'tables': ['label'], 'setup_started': True,
                 'plan': {'execution': {'environment_id': 'direct', 'data_source_id': 1}},
                 'frozen': {'teardownSql': f"DELETE FROM public.label WHERE name='{RUN}';"}}
-            with self.assertRaisesRegex(RuntimeError, 'ROPE_CLEANUP_NOT_VERIFIED'):
+            with self.assertRaisesRegex(RuntimeError, 'DATA_CONTROL_CLEANUP_NOT_VERIFIED'):
                 agent.teardown(PreparedData('plan'), context)
 
     def test_case_stats_include_all_registered_tables_and_exclude_other_cases(self):
@@ -81,7 +81,7 @@ class RopeOnlyPolicyTests(unittest.TestCase):
         for expr in ("'e2e-att_01'", f"'{RUN}'", 'gen_random_uuid()', 'gen_random_uuid()::text'):
             with self.subTest(valid=expr):
                 plan = {'setupSql': f"INSERT INTO public.attachment (card_id, dirname, filename, name) VALUES (1, {expr}, 'a.txt', 'a');",
-                        'teardownSql': rope_teardown_sql(RUN), 'expectedSetupRows': 1}
+                        'teardownSql': data_control_teardown_sql(RUN), 'expectedSetupRows': 1}
                 self.assertEqual(validate_data_plan(plan, RUN, {'attachment'})['tables'], ['attachment'])
         for sql in [
             "INSERT INTO public.attachment (card_id, dirname, filename, name) VALUES (1, 'E2E attachments 123', 'a.txt', 'a');",
@@ -94,7 +94,7 @@ class RopeOnlyPolicyTests(unittest.TestCase):
             "INSERT INTO public.attachment (card_id, filename, name) VALUES (1, 'a.txt', 'a');",
         ]:
             with self.subTest(invalid=sql), self.assertRaisesRegex(ValueError, 'attachment.dirname'):
-                validate_data_plan({'setupSql': sql, 'teardownSql': rope_teardown_sql(RUN),
+                validate_data_plan({'setupSql': sql, 'teardownSql': data_control_teardown_sql(RUN),
                                     'expectedSetupRows': 1}, RUN, {'attachment'})
 
     def test_direct_data_agent_prompts_and_repairs_invalid_attachment_dirname(self):
@@ -109,10 +109,10 @@ class RopeOnlyPolicyTests(unittest.TestCase):
             generator.describe.side_effect = [
                 {'status': 'GENERATED', 'inspectedTables': ['attachment'], 'expectedSetupRows': 1,
                  'setupSql': "INSERT INTO public.attachment (card_id, dirname, filename, name) VALUES (1, 'E2E attachments 1', 'a.txt', 'a');",
-                 'teardownSql': rope_teardown_sql(RUN)},
+                 'teardownSql': data_control_teardown_sql(RUN)},
                 {'status': 'GENERATED', 'inspectedTables': ['attachment'], 'expectedSetupRows': 1,
                  'setupSql': "INSERT INTO public.attachment (card_id, dirname, filename, name) VALUES (1, 'e2e_att-1', 'a.txt', 'a');",
-                 'teardownSql': rope_teardown_sql(RUN)},
+                 'teardownSql': data_control_teardown_sql(RUN)},
             ]
             agent = DirectDataAgent(env, generator)
             prepared = agent.prepare('准备附件', RunContext(RUN, 'case#1', Path(tmp)))
@@ -122,17 +122,17 @@ class RopeOnlyPolicyTests(unittest.TestCase):
             self.assertTrue(agent.describe(prepared)['planning']['repaired'])
 
 
-@unittest.skipUnless(os.environ.get('E2E_ROPE_ONLY_INTEGRATION') == '1', 'Opt-in local DB, no model calls')
-class LiveRopeOnlyTests(unittest.TestCase):
+@unittest.skipUnless(os.environ.get('DATA_CONTROL_ONLY_INTEGRATION') == '1', 'Opt-in local DB, no model calls')
+class LiveDataControlOnlyTests(unittest.TestCase):
     def test_markerless_relation_and_renamed_label_are_reclaimed_by_host(self):
         from runtime.document_sandbox import DocumentSandbox
         with patch('tools.model_client.ModelClient.__init__', side_effect=AssertionError('Model calls forbidden')):
             env = DirectEnvironment()
             owner, case = str(uuid4()), str(uuid4())
-            directory = Path(gettempdir()).resolve() / ('rope-only-' + owner)
+            directory = Path(gettempdir()).resolve() / ('data_control-only-' + owner)
             directory.mkdir(parents=True)
-            root = RunContext(owner, 'rope-only', directory)
-            context = RunContext(case, 'rope-only#1', directory / 'case', lease_id=owner)
+            root = RunContext(owner, 'data_control-only', directory)
+            context = RunContext(case, 'data_control-only#1', directory / 'case', lease_id=owner)
             context.evidence_dir.mkdir()
             sandbox = DocumentSandbox(env, root)
             label, relation = [(uuid4().int & ((1 << 63) - 1)) or 1 for _ in range(2)]
@@ -147,7 +147,7 @@ class LiveRopeOnlyTests(unittest.TestCase):
                 generator = Mock()
                 generator.prepare.return_value = PreparedData('markerless')
                 generator.describe.return_value = {'status': 'GENERATED', 'setupSql': sql,
-                    'teardownSql': rope_teardown_sql(case), 'expectedSetupRows': 2,
+                    'teardownSql': data_control_teardown_sql(case), 'expectedSetupRows': 2,
                     'inspectedTables': ['label', 'card_label']}
                 agent = DirectDataAgent(env, generator)
                 prepared = agent.prepare('Create label and relation without business UUID', context)

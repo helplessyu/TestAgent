@@ -8,7 +8,7 @@ from exceptions import DataPlanRejected
 from schemas import PreparedData, RunContext
 from tools.direct_data import DirectDataAgent
 from tools.direct_environment import DirectEnvironment
-from tools.sql_policy import validate_data_plan, rope_teardown_sql
+from tools.sql_policy import validate_data_plan, data_control_teardown_sql
 
 
 RUN_ID = '11111111-1111-4111-8111-111111111111'
@@ -48,7 +48,7 @@ class WorkerSQLScopeTests(TestCase):
         plan = {'expectedSetupRows': 1,
                 'setupSql': 'INSERT INTO public.%s (%s) VALUES (%s);' % (
                     table, ','.join(fields), ','.join(fields.values())),
-                'teardownSql': rope_teardown_sql(RUN_ID)}
+                'teardownSql': data_control_teardown_sql(RUN_ID)}
         return validate_data_plan(plan, RUN_ID, {table}, row_validator=self.env.validate_worker_row)
 
     def prepare(self, board_id):
@@ -64,7 +64,7 @@ class WorkerSQLScopeTests(TestCase):
         generator.describe.return_value = {
             'status': 'GENERATED', 'expectedSetupRows': 1, 'inspectedTables': ['list'],
             'setupSql': "INSERT INTO public.list (board_id,name) VALUES (%s,'fixture-%s');" % (board_id, RUN_ID),
-            'teardownSql': rope_teardown_sql(RUN_ID)}
+            'teardownSql': data_control_teardown_sql(RUN_ID)}
         agent = DirectDataAgent(self.env, generator)
         return agent, agent.prepare('Create the required fixture', context), context
 
@@ -117,7 +117,7 @@ class WorkerSQLScopeTests(TestCase):
                          "INSERT INTO public.card (id,board_id,list_id,name) VALUES (81,%s,71,'%s');"
                          "INSERT INTO public.task (id,card_id,name) VALUES (91,81,'%s');")
                         % (board_id, name, card_board_id or board_id, name, name),
-            'teardownSql': rope_teardown_sql(RUN_ID)}
+            'teardownSql': data_control_teardown_sql(RUN_ID)}
 
     def test_earlier_validated_rows_can_anchor_children_in_same_plan(self):
         plan = self.fixture_plan('31')

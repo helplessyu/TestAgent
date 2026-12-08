@@ -1,7 +1,7 @@
 from unittest import TestCase
 from unittest.mock import Mock
 from tests import test_opencode_browser as native
-from tools.sql_policy import validate_data_plan, rope_teardown_sql
+from tools.sql_policy import validate_data_plan, data_control_teardown_sql
 
 RUN='11111111-1111-4111-8111-111111111111'
 
@@ -33,7 +33,7 @@ class CaseBoundaryTests(TestCase):
 
     def test_account_format_is_not_an_ownership_marker(self):
         plan={'setupSql':"INSERT INTO public.user_account (id,username,email) VALUES (71,'alice','alice@example.test');",
-              'teardownSql':rope_teardown_sql(RUN),'expectedSetupRows':1}
+              'teardownSql':data_control_teardown_sql(RUN),'expectedSetupRows':1}
         check=Mock()
         result=validate_data_plan(plan,RUN,{'user_account'},row_validator=check)
         self.assertEqual(result['target_users'][0]['username'],'alice')
@@ -41,7 +41,7 @@ class CaseBoundaryTests(TestCase):
 
     def test_preferences_can_reference_an_owned_user_from_an_earlier_plan(self):
         plan={'setupSql':'INSERT INTO public.user_prefs (id) VALUES (71);',
-              'teardownSql':rope_teardown_sql(RUN),'expectedSetupRows':1}
+              'teardownSql':data_control_teardown_sql(RUN),'expectedSetupRows':1}
         check=Mock()
         self.assertEqual(validate_data_plan(plan,RUN,{'user_prefs'},row_validator=check)['expected_rows'],1)
         check.assert_called_once()

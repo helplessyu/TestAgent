@@ -13,7 +13,7 @@ from schemas import PreparedData, RunContext
 
 class DirectModeTests(unittest.TestCase):
     def test_model_json_insert_is_validated_frozen_and_executed_unchanged(self):
-        from tools.sql_policy import rope_teardown_sql
+        from tools.sql_policy import data_control_teardown_sql
 
         run = '11111111-1111-4111-8111-111111111111'
         sql = "INSERT INTO public.action (id,type,data) VALUES (101,'customEvent',E'{\"nested\":{\"value\":true}}'::jsonb);"
@@ -25,7 +25,7 @@ class DirectModeTests(unittest.TestCase):
         env.resources.dry_run_setup.return_value = {'ok': True, 'rolled_back': True, 'registered_rows': 1}
         generator.prepare.return_value = PreparedData('json-plan')
         generator.describe.return_value = {'status': 'GENERATED', 'reason': 'model authored',
-            'setupSql': sql, 'teardownSql': rope_teardown_sql(run),
+            'setupSql': sql, 'teardownSql': data_control_teardown_sql(run),
             'expectedSetupRows': 1, 'inspectedTables': ['action']}
         with TemporaryDirectory() as tmp:
             context = RunContext(run, 'case', Path(tmp))

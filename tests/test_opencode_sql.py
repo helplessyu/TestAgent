@@ -12,7 +12,7 @@ from config import OpenCodeConfig
 from exceptions import IntegrationError
 from schemas import RunContext
 from tools.opencode_sql import OpenCodeSQLGenerator
-from tools.sql_policy import rope_teardown_sql
+from tools.sql_policy import data_control_teardown_sql
 
 
 RUN_ID = 'd0c78f1b-6e24-4c88-a799-e3c25ed6260a'
@@ -21,7 +21,7 @@ RUN_ID = 'd0c78f1b-6e24-4c88-a799-e3c25ed6260a'
 def candidate(**changes):
     result = {'status': 'READY', 'reason': 'only required row',
               'setupSql': "INSERT INTO public.card (name) VALUES ('%s');" % RUN_ID,
-              'teardownSql': rope_teardown_sql(RUN_ID),
+              'teardownSql': data_control_teardown_sql(RUN_ID),
               'expectedSetupRows': 1, 'dataSummary': 'one card', 'testData': {'name': RUN_ID}}
     result.update(changes)
     return result
@@ -149,16 +149,16 @@ class OpenCodeSQLTests(unittest.TestCase):
         self.assertNotIn('resources', plan)
         self.assertEqual(plan['setupSql'], candidate()['setupSql'])
 
-    def test_application_probe_is_staged_dispatched_and_accepted_without_automatic_writes(self):
+    def test_api_probe_is_staged_dispatched_and_accepted_without_automatic_writes(self):
         def run(prompt, directory):
-            self.assertTrue((directory / '.opencode/tools/app_probe.ts').is_file())
-            self.assertIn('app_probe', prompt)
-            result = self.generator._dispatch('app_probe', {'action': 'catalog', 'resource': 'card'})
+            self.assertTrue((directory / '.opencode/tools/api-probe.ts').is_file())
+            self.assertIn('api-probe', prompt)
+            result = self.generator._dispatch('api-probe', {'action': 'catalog', 'resource': 'card'})
             self.assertIn('card', result['data'])
             self.assertNotIn('list', result['data'])
             items = events()
             items.insert(2, {'type': 'tool_use', 'sessionID': 'session-test', 'part': {
-                'messageID': 'message-1', 'tool': 'app_probe', 'state': {
+                'messageID': 'message-1', 'tool': 'api-probe', 'state': {
                     'status': 'completed', 'input': {'action': 'catalog', 'resource': 'card'}, 'output': json.dumps(result)}}})
             output = '\n'.join(json.dumps(item) for item in items)
             return output.replace('__STAGED_SKILL__', str(directory / '.opencode/skills/chat2db-cli').replace('\\', '\\\\')), '', 0
@@ -226,7 +226,7 @@ class OpenCodeSQLTests(unittest.TestCase):
         with self.assertRaisesRegex(IntegrationError, 'BROWSER_NOT_ENABLED'):
             self.run_events(items)
 
-    def test_uncertain_application_probe_blocks_browser_and_database_calls(self):
+    def test_uncertain_api_probe_blocks_browser_and_database_calls(self):
         def run(prompt, directory):
             self.generator.probe.record['requests'].append({'status': 'UNCERTAIN'})
             for name, args in [('browser_cli', {'args': ['snapshot']}),
@@ -239,7 +239,7 @@ class OpenCodeSQLTests(unittest.TestCase):
             self.assertEqual(self.generator.describe(self.generator.prepare('case input', self.context))['status'], 'FAIL')
 
     def test_unsettled_application_write_cannot_be_followed_by_a_ready_sql_plan(self):
-        (self.context.evidence_dir / 'app-probe.json').write_text(json.dumps({
+        (self.context.evidence_dir / 'api-probe.json').write_text(json.dumps({
             'owner': RUN_ID, 'creator': RUN_ID, 'requests': [{'status': 'STARTED',
                 'arguments': {'action': 'create', 'resource': 'card', 'id': '42', 'values': {'name': 'x', 'position': 1}}}]
         }), encoding='utf-8')
@@ -250,7 +250,7 @@ class OpenCodeSQLTests(unittest.TestCase):
     def test_invalid_application_arguments_can_be_corrected_in_same_agent_session(self):
         items = events()
         items.insert(2, {'type': 'tool_use', 'sessionID': 'session-test', 'part': {
-            'messageID': 'message-1', 'tool': 'app_probe', 'state': {'status': 'error',
+            'messageID': 'message-1', 'tool': 'api-probe', 'state': {'status': 'error',
                 'input': {'action': 'create', 'resource': 'card', 'id': '42', 'values': {'invalidField': 1}},
                 'error': 'Unsupported field'}}})
         self.assertEqual(self.run_events(items)['status'], 'GENERATED')
@@ -420,7 +420,7 @@ class OpenCodeSQLTests(unittest.TestCase):
         process.returncode = 0
         with patch('tools.opencode_process.subprocess.Popen', return_value=process) as spawn, \
              patch.object(self.generator, '_command', return_value=['opencode-test']):
-            with patch.object(self.generator, '_job', return_value=None):
+            with patch('tools.opencode_process.create_job', return_value=None):
                 self.generator._run('private case input', Path(self.tmp.name))
         args, kwargs = spawn.call_args
         self.assertEqual(kwargs['env'].get('OPENCODE_DISABLE_MODELS_FETCH'), 'true')
@@ -560,16 +560,16 @@ class OpenCodeSQLTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'win32', 'Windows suspended launch')
     def test_windows_process_does_not_start_before_job_assignment(self):
         marker = Path(self.tmp.name) / 'started'
-        job = self.generator._job
+        from runtime.process_ownership import create_job
 
         def assign(process):
             import time
             time.sleep(0.2)
             self.assertFalse(marker.exists(), 'CLI started before being assigned to its job')
-            return job(process)
+            return create_job(process)
 
         script = 'import pathlib,sys;pathlib.Path(sys.argv[1]).write_text("started")'
-        with patch.object(self.generator, '_job', side_effect=assign), \
+        with patch('tools.opencode_process.create_job', side_effect=assign), \
              patch.object(self.generator, '_command', return_value=[sys.executable, '-c', script, str(marker)]):
             self.assertEqual(self.generator._run('input', Path(self.tmp.name))[2], 0)
         self.assertTrue(marker.exists())
@@ -579,7 +579,7 @@ class OpenCodeSQLTests(unittest.TestCase):
         process.communicate.return_value = ('', '')
         with patch('tools.opencode_process.subprocess.Popen', return_value=process), \
              patch.object(self.generator, '_command', return_value=['opencode-test']), \
-             patch.object(self.generator, '_job', side_effect=KeyboardInterrupt):
+             patch('tools.opencode_process.create_job', side_effect=KeyboardInterrupt):
             with self.assertRaises(IntegrationError):
                 self.generator._run('input', Path(self.tmp.name))
         process.kill.assert_called_once()
@@ -610,14 +610,14 @@ class OpenCodeDataIntegrationTests(unittest.TestCase):
         self.env.connect.return_value = self.env.client
         self.env.resources.execute_setup.return_value = {'status': 'PASS'}
         self.env.resources.dry_run_setup.return_value = {'ok': True, 'rolled_back': True, 'registered_rows': 1}
-        self.env.resources.cleanup_rope.return_value = {'status': 'CLEAN', 'remaining': 0}
+        self.env.resources.cleanup_data_control.return_value = {'status': 'CLEAN', 'remaining': 0}
         self.generator = Mock()
         from schemas import PreparedData
         self.generator.prepare.return_value = PreparedData('generated-by-opencode')
         self.generator.describe.return_value = dict(candidate(), status='GENERATED', inspectedTables=['card'])
         self.agent = DirectDataAgent(self.env, generator=self.generator)
 
-    def test_generated_plan_uses_setup_executor_and_rope_cleanup(self):
+    def test_generated_plan_uses_setup_executor_and_data_control_cleanup(self):
         def generate(*args):
             self.env.table_names.assert_not_called()
             return PreparedData('generated-by-opencode')

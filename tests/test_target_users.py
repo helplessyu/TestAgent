@@ -8,7 +8,7 @@ from uuid import uuid4
 from schemas import PreparedData, RunContext
 from tools.direct_data import DirectDataAgent
 from tools.direct_environment import DirectEnvironment
-from tools.sql_policy import rope_teardown_sql, validate_data_plan
+from tools.sql_policy import data_control_teardown_sql, validate_data_plan
 
 
 RUN = '11111111-1111-4111-8111-111111111111'
@@ -20,7 +20,7 @@ def target_plan(run_id=RUN, actor='11', user='71'):
                         f"VALUES ({user},'e2et{run_id.replace('-', '')[:10]}','{run_id}@e2e.invalid',"
                         f"'Target {run_id}',false,{actor});"
                         f"INSERT INTO public.user_prefs (id,subscribe_to_own_cards) VALUES ({user},false);",
-            'teardownSql': rope_teardown_sql(run_id)}
+            'teardownSql': data_control_teardown_sql(run_id)}
 
 
 class TargetUserTests(TestCase):
@@ -121,7 +121,7 @@ class LiveTargetUserTests(TestCase):
     def test_registered_target_reclamation_after_rename(self):
         with patch('tools.model_client.ModelClient.__init__', side_effect=AssertionError('Model calls forbidden')):
             env = DirectEnvironment()
-            self.assertEqual(env.query('SELECT e2e_rope.case_data_policy_version()::text;'), '4')
+            self.assertEqual(env.query('SELECT data_control.case_data_policy_version()::text;'), '4')
             run_id = str(uuid4())
             directory = Path(gettempdir()).resolve() / ('target-user-smoke-' + run_id)
             directory.mkdir(parents=True)

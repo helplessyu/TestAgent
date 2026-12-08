@@ -15,9 +15,9 @@ export default tool({
     const response = await fetch(process.env.OPENCODE_SQL_TOOL_URL!, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.OPENCODE_SQL_TOOL_TOKEN}` },
-      body: JSON.stringify({ tool: "app_probe", args }),
+      body: JSON.stringify({ tool: "api-probe", args }),
     });
-    if (!response.ok) throw new Error(`Application probe HTTP ${response.status}`);
+    if (!response.ok) throw new Error(`API probe HTTP ${response.status}`);
     const result = await response.json();
     if (!result.ok) throw new Error(result.error || "Tool rejected");
     return JSON.stringify(result.data);

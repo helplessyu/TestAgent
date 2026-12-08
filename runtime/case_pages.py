@@ -19,8 +19,8 @@ def validate_case_page(environment, context, url, base_url):
         table = target[1][:-1].lower()
         same_case = f"r.run_id='{owner}'::uuid AND r.creator_run_id='{creator}'::uuid"
         resource = f"r.table_name='{table}' AND r.row_id={value}"
-        own = f'EXISTS (SELECT 1 FROM e2e_rope.resources r WHERE {resource} AND {same_case} AND NOT r.retired)'
-        foreign = f'SELECT 1 FROM e2e_rope.resources r WHERE {resource} AND NOT ({same_case})'
+        own = f'EXISTS (SELECT 1 FROM data_control.resources r WHERE {resource} AND {same_case} AND NOT r.retired)'
+        foreign = f'SELECT 1 FROM data_control.resources r WHERE {resource} AND NOT ({same_case})'
         present = f'EXISTS (SELECT 1 FROM public."{table}" t WHERE t.id={value})'
         # Deleted IDs of another case remain claimed; retired ownership cannot authorize a reused ID.
         allowed = environment.query(

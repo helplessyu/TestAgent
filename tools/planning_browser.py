@@ -34,7 +34,10 @@ class PlanningBrowserProbe(BrowserCLI):
         if args['args'] in (['skills', 'get', 'core'], ['skills', 'get', 'core', '--full']):
             reader = AgentBrowserEvidence(self.environment.ensure())
             reader.deadline = self.deadline
-            output = reader.command(*args['args'])
+            try:
+                output = reader.command(*args['args'])
+            finally:
+                reader.close()
             guide = Path(__file__).with_name('opencode_sql') / 'planning_browser_guide.txt'
             result = self._core_guide(args['args'], output, model_output=guide.read_text(encoding='utf-8'))
         else:

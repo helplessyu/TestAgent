@@ -12,6 +12,12 @@ from tools.origin_proxy import origin
 
 
 class BrowserCLI:
+    def _output_evidence(self, prefix, args, output):
+        path = self.directory / (prefix + '-' + uuid4().hex + '.json')
+        write_json({'command': args, 'output': output,
+                    'sha256': hashlib.sha256(output.encode('utf-8')).hexdigest()}, path)
+        return str(path.resolve())
+
     def _core_guide(self, args, output, *, model_output=None):
         self.provenance['core_guide_sha256'] = hashlib.sha256(output.encode('utf-8')).hexdigest()
         record = {'command': args, 'output': output, 'sha256': self.provenance['core_guide_sha256']}
@@ -28,7 +34,9 @@ class BrowserCLI:
 
     def _cli(self, args):
         if (not isinstance(args, list) or not 1 <= len(args) <= 30
-                or any(not isinstance(value, str) or len(value) > 8000 or '\x00' in value for value in args)):
+                or any(not isinstance(value, str) or '\x00' in value
+                       or len(value) > (40000 if args[0] == 'upload' and index == 2 else 8000)
+                       for index, value in enumerate(args))):
             raise ValueError('需要 agent-browser CLI 参数数组')
         forbidden = {'--session', '--namespace', '--cdp', '--auto-connect', '--profile', '--proxy',
                      '--headers', '--state', '--engine', '--restore', '--user-agent', '--extension',
@@ -90,6 +98,24 @@ class BrowserCLI:
             shots.mkdir(exist_ok=True)
             path = shots / (uuid4().hex + '.png')
             args = ['screenshot', str(path), *options]
+        elif command == 'download':
+            if (len(args) != 2 or not args[1].strip() or args[1].startswith('-')
+                    or getattr(self, 'phase', None) != 'execution'):
+                raise ValueError('download 仅在正式执行时接受一个触发下载的控件目标；保存路径由宿主固定')
+            from tools.browser_download import capture_download
+            self.tools.ensure_browser()
+            result = capture_download(self.tools.browser, args[1], self.context.evidence_dir, self.budget.snapshot_chars)
+            self.file_evidence = [*getattr(self, 'file_evidence', []), result['file_ref'], result['evidence_ref']]
+            return result
+        elif command == 'upload':
+            if (len(args) != 3 or not args[1].strip() or args[1].startswith('-')
+                    or getattr(self, 'phase', None) != 'execution'):
+                raise ValueError('upload 仅在正式执行时接受目标和夹具 JSON 声明；不能指定宿主路径')
+            from tools.browser_upload import create_upload, select_upload
+            path, manifest, record = create_upload(self.context.evidence_dir, args[2])
+            self.file_evidence = [*getattr(self, 'file_evidence', []), str(path), str(manifest)]
+            self.tools.ensure_browser()
+            return select_upload(self.tools.browser, args[1], path, manifest, record)
         elif command == 'tab' and len(args) > 1 and args[1] == 'new':
             if len(args) != 3 or origin(args[2]) != origin(self.tools.browser.state['app']['baseUrl']):
                 raise ValueError('新标签页只能使用当前测试站点')
@@ -102,12 +128,11 @@ class BrowserCLI:
             self.tools.ensure_browser()
         output = self.tools.browser.command(*args)
         if command == 'skills':
-            return self._core_guide(args, output)
+            guide = Path(__file__).with_name('opencode_browser') / 'core_guide.txt'
+            return self._core_guide(args, output, model_output=guide.read_text(encoding='utf-8'))
         evidence = {}
         if args[:2] == ['network', 'requests']:
-            path = self.directory / ('network-requests-' + uuid4().hex + '.json')
-            write_json({'command': args, 'output': output,
-                        'sha256': hashlib.sha256(output.encode('utf-8')).hexdigest()}, path)
+            evidence['evidence_ref'] = self._output_evidence('network-requests', args, output)
             value = json.loads(output)
             if value.get('success') is True:
                 data = value.get('data')
@@ -118,8 +143,14 @@ class BrowserCLI:
                     'requests': [{key: item.get(key) for key in
                         ('requestId', 'method', 'status', 'url', 'resourceType')} for item in data['requests']]}
                 output = json.dumps(value, ensure_ascii=False)
-            evidence['evidence_ref'] = str(path.resolve())
         maximum = self.budget.snapshot_chars
+        positional = [value for value in args if not value.startswith('-')]
+        if positional[:2] == ['get', 'html']:
+            evidence.update(evidence_ref=self._output_evidence('html', args, output), total_chars=len(output))
+            maximum = min(maximum, 6000)
+            if len(output) > maximum:
+                evidence['guidance'] = ('仅返回 HTML 原文片段，请缩小局部选择器后继续 get html，或用 get attr/get text '
+                                        '核查所需事实。不能据截断内容认定目标不存在；evidence_ref 仅供留证和人工复核。')
         state = self.tools.status() if hasattr(self.tools, 'status') else None
         return {'output': output[:maximum], 'truncated': len(output) > maximum, **evidence,
                 **({'browser_state': state} if isinstance(state, dict) else {})}

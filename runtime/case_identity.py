@@ -27,7 +27,7 @@ class CaseIdentity:
         row = json.loads(self.environment.query(
             "SELECT coalesce((SELECT json_build_object('user_id',u.id::text,'username',u.username,"
             "'is_admin',u.is_admin,'has_password',u.password IS NOT NULL) "
-            "FROM public.user_account u JOIN e2e_rope.resources r ON r.table_name='user_account' "
+            "FROM public.user_account u JOIN data_control.resources r ON r.table_name='user_account' "
             "AND r.row_id=u.id CROSS JOIN public.user_account a "
             f"WHERE u.id={user_id} AND u.deleted_at IS NULL AND a.id={int(self.worker['user_id'])} "
             f"AND r.run_id='{owner}'::uuid AND r.creator_run_id='{creator}'::uuid AND NOT r.retired), '{{}}'::json);"))
@@ -41,20 +41,20 @@ class CaseIdentity:
         row = self._owned_user(user_id)
         if user_id not in self.accounts:
             if row['has_password']:
-                raise IntegrationNotConfigured('宿主不知道该靶子的登录密码，不能覆盖其已设密码')
+                raise IntegrationNotConfigured('宿主不知道该待测目标对象的登录密码，不能覆盖其已设密码')
             account = self._password()
             owner = str(UUID(self.context.lease_id or self.context.run_id))
             creator = str(UUID(self.context.run_id))
             self.environment.resources.execute_setup(f"""DO $target$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM public.user_prefs p JOIN e2e_rope.resources r
+  IF NOT EXISTS (SELECT 1 FROM public.user_prefs p JOIN data_control.resources r
       ON r.table_name='user_prefs' AND r.row_id=p.id WHERE p.id={int(user_id)}
       AND r.run_id='{owner}'::uuid AND r.creator_run_id='{creator}'::uuid AND NOT r.retired) THEN
     RAISE EXCEPTION 'IDENTITY_PREFERENCES_NOT_PREPARED';
   END IF;
   UPDATE public.user_account SET password={sql_literal(account['hash'])}
     WHERE id={int(user_id)} AND password IS NULL AND EXISTS (
-      SELECT 1 FROM e2e_rope.resources r WHERE r.table_name='user_account' AND r.row_id={int(user_id)}
+      SELECT 1 FROM data_control.resources r WHERE r.table_name='user_account' AND r.row_id={int(user_id)}
       AND r.run_id='{owner}'::uuid AND r.creator_run_id='{creator}'::uuid AND NOT r.retired);
   IF NOT FOUND THEN RAISE EXCEPTION 'IDENTITY_USER_NOT_OWNED_OR_PASSWORD_SET'; END IF;
 END $target$;""", self.context)

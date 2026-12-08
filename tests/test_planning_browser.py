@@ -31,6 +31,28 @@ class PlanningBrowserTests(unittest.TestCase):
         self.factory = patch('tools.planning_browser.BrowserSession', return_value=self.tools).start()
         self.addCleanup(patch.stopall)
 
+    def test_temporary_guide_reader_is_closed_on_success_and_failure(self):
+        guide = self.guide
+        class Reader:
+            active = True
+            def command(self, *args):
+                if self.fail:
+                    raise RuntimeError('guide read failed')
+                return guide
+            def close(self):
+                self.active = False
+        for fail in (False, True):
+            reader = Reader()
+            reader.fail = fail
+            self.reader.return_value = reader
+            with self.subTest(fail=fail):
+                if fail:
+                    with self.assertRaisesRegex(RuntimeError, 'guide read failed'):
+                        self.probe.run({'args': ['skills', 'get', 'core']})
+                else:
+                    self.probe.run({'args': ['skills', 'get', 'core']})
+                self.assertFalse(reader.active)
+
     def test_browser_is_lazy_and_navigation_uses_owned_target_and_same_deadline(self):
         self.factory.assert_not_called()
         guide = self.probe.run({'args': ['skills', 'get', 'core']})
@@ -165,6 +187,6 @@ class PlanningBrowserCleanupTests(unittest.TestCase):
             env.query.side_effect = query
             browser = Mock()
             browser.close.side_effect = lambda: stopped.append(browser.session)
-            with patch('runtime.case_checkpoint.DataRope'), \
+            with patch('runtime.case_checkpoint.DataControl'), \
                  patch('tools.browser_evidence.AgentBrowserEvidence', return_value=browser):
                 recover_owner(env, owner, root, {'owner': owner, 'run_id': owner, 'artifacts_dir': str(root)})

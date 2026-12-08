@@ -25,8 +25,8 @@ class DocumentSandboxTests(TestCase):
     def test_pipeline_creates_sandbox_for_global_and_unknown_documents(self):
         with TemporaryDirectory() as tmp, \
                 patch('tools.opencode_browser.OpenCodeBrowser'), \
-                patch('agents.scenario_agent.ScenarioAgent'), \
-                patch('runtime.assembly._settings', return_value={'E2E_ROPE_SIGNING_KEY':'1'*64}):
+                patch('runtime.assembly.ScenarioEvaluator'), \
+                patch('runtime.assembly._settings', return_value={'DATA_CONTROL_SIGNING_KEY':'1'*64}):
             env = self.environment()
             pipeline = build_pipeline(Mock(browser_backend='agent-browser'), environment=env)
             for scenario in ('fc-admin-users-list', 'new-unreviewed-scene'):
@@ -57,9 +57,51 @@ class DocumentSandboxTests(TestCase):
             self.assertIn(CASE, sql)
             self.assertNotIn('DELETE', sql)
             self.assertEqual(env.state['worker']['project_id'], '21')
+            self.assertIn('INSERT INTO public.project_manager', sql)
+            self.assertIn("'editor'", sql)
             sandbox.close()
             self.assertEqual([call.args[0] for call in env.resources.release.call_args_list], [child, sandbox.context])
             self.assertIs(env.state['worker'], previous)
+
+    def test_sandbox_role_baseline_matches_assessment_and_data_request(self):
+        prompt = (Path(__file__).resolve().parents[1] / 'prompts/assessment.txt').read_text(encoding='utf-8')
+        for token in ('is_admin=false', 'project_manager', 'editor', 'is_admin=true'):
+            self.assertIn(token, prompt)
+
+        class BoundData(MemoryData):
+            def prepare(self, request, context, *, board_id=None):
+                return super().prepare(request, context)
+
+        seen_test_data = []
+
+        class CapturingBrowser(MemoryBrowser):
+            def execute(self, case, context, test_data=None):
+                seen_test_data.append(test_data)
+                return super().execute(case, context, test_data=test_data)
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            document = make_document(root)
+            data = BoundData()
+            sandbox = Mock()
+            sandbox.open_case.return_value = TARGET
+            pipeline = GraphOrchestrator(Assessor(), data, CapturingBrowser(data), sandbox_factory=lambda *_: sandbox)
+            with pipeline.document_scope(document, root / 'scope') as scope:
+                result = pipeline.run_case(document.cases[0], root / 'case', document, scope=scope)
+                self.assertEqual(result.status, 'PASS')
+                result2 = pipeline.run_case(document.cases[1], root / 'case2', document, scope=scope)
+                self.assertEqual(result2.status, 'PASS')
+        self.assertEqual(len(data.requests), 1)
+        for token in ('is_admin=false', 'project_manager', 'editor'):
+            self.assertIn(token, data.requests[0])
+        self.assertEqual(len(seen_test_data), 2)
+        for handed in seen_test_data:
+            actor = handed['actor']
+            self.assertIs(actor['is_admin'], False)
+            self.assertEqual(actor['project_role'], 'project_manager')
+            self.assertEqual(actor['board_role'], 'editor')
+            for token in ('is_admin=false', 'project_manager', 'editor'):
+                self.assertIn(token, actor['rules'])
 
     def test_uncertain_creation_is_reclaimed_and_foreign_target_is_rejected(self):
         with TemporaryDirectory() as tmp:
@@ -81,7 +123,7 @@ class DocumentSandboxTests(TestCase):
             env = self.environment()
             env.query.side_effect = ['false']
             sandbox = DocumentSandbox(env, RunContext(RUN, 'doc#sandbox', Path(tmp)))
-            with self.assertRaisesRegex(Exception, 'tools/data_rope.sql'):
+            with self.assertRaisesRegex(Exception, 'tools/data_control.sql'):
                 sandbox.open()
             env.resources.acquire.assert_not_called()
             env.resources.execute_setup.assert_not_called()
@@ -222,5 +264,5 @@ class LiveDocumentSandboxTests(TestCase):
             self.assertIs(env.state.get('worker'), previous)
             self.assertEqual(env.stats(run_id)['ownedRows'], 0)
             self.assertIsNone(env.resources.lease_run)
-            self.assertEqual(json.loads((directory / 'data-rope.json').read_text())['status'], 'CLEAN')
+            self.assertEqual(json.loads((directory / 'data-control.json').read_text())['status'], 'CLEAN')
         self.assertNotEqual(*projects)

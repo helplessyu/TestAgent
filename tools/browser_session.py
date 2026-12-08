@@ -1,12 +1,14 @@
 """agent-browser 会话、现场证据及进程收尾；动作协议由执行器提供。"""
 import json
 import shutil
+import time
 from urllib.parse import urlsplit
 
 from runtime.debug_trace import debug_event  # DEBUG_TRACE
 from runtime.metrics import timestamp
 from runtime.state_store import write_json
-from tools.browser_evidence import AgentBrowserEvidence
+from exceptions import IntegrationError
+from tools.browser_evidence import AgentBrowserEvidence, BrowserCommandError
 from tools.origin_proxy import OriginProxy
 
 
@@ -21,6 +23,7 @@ class BrowserSession:
         self.last_action = None
         self.proxy = None
         self.identities = None
+        self.failure = None
 
     @staticmethod
     def available():
@@ -31,6 +34,7 @@ class BrowserSession:
         self.browser, self.counter, self.last_action = None, 0, None
         self.proxy = None
         self.identities = None
+        self.failure = None
         env = self.environment
         state = env.ensure()
         env.resources.acquire(context)
@@ -43,6 +47,8 @@ class BrowserSession:
         self.initialized = False
         self.host_login_user_id = None
         self.browser = AgentBrowserEvidence(state, headed=self.headed)
+        from tools.browser_download import download_directory
+        self.browser.download_directory = download_directory(self.context.evidence_dir)
         self.browser.proxy = self.proxy.url
         self.browser.command_timeout = self.config.command_timeout
         self.browser.deadline = self.deadline
@@ -63,15 +69,50 @@ class BrowserSession:
                     'session': self.browser.session, 'phase': phase, **self.status()},
                    self.context.evidence_dir / 'browser-state.json')
 
+    def _require_active(self):
+        if self.failure is not None:
+            raise IntegrationError('agent-browser', 'BROWSER_SESSION_ABORTED', cause=self.failure)
+
+    def _abort(self, reason):
+        self.failure = reason
+        self._save_state('ABORTED')
+        debug_event('browser.abort', '浏览器会话不可继续，终止当前阶段',
+                    {'session': self.browser.session, 'reason': reason}, status='FAIL',
+                    source='tools/browser_session.py · _abort')
+        self._require_active()
+
     def ensure_browser(self):
-        if not self.initialized:
+        self._require_active()
+        if self.initialized:
+            return
+        for attempt in range(2):
+            if time.monotonic() >= self.deadline:
+                self._abort('INITIALIZATION_DEADLINE_EXHAUSTED')
             self._save_state('STARTING')
             token = self.environment.resources.browser_owner_token(self.context)
-            self.browser.start(owner_token=token)
-            self.initialized = True
-            self._save_state('READY')
+            try:
+                self.browser.start(owner_token=token)
+            except Exception as error:
+                transient = isinstance(error, IntegrationError) and error.code in {
+                    'BROWSER_COMMAND_TIMEOUT', 'BROWSER_COMMAND_START_FAILED'}
+                if attempt or not transient:
+                    self._abort('INITIALIZATION_FAILED')
+                try:
+                    self.browser.close()
+                except Exception:
+                    self._abort('BROWSER_STOP_NOT_CONFIRMED')
+                if time.monotonic() >= self.deadline:
+                    self._abort('INITIALIZATION_DEADLINE_EXHAUSTED')
+                self._new_browser()
+                debug_event('browser.recovery', '旧会话已停止，使用新会话重试初始化一次',
+                            {'session': self.browser.session}, source='tools/browser_session.py · ensure_browser')
+            else:
+                self.initialized = True
+                self._save_state('READY')
+                return
 
     def set_session(self, mode, *, user_id=None, use_new_password=False):
+        self._require_active()
         if mode not in {'anonymous', 'authenticated'} or type(use_new_password) is not bool:
             raise ValueError('无效的浏览器认证模式')
         if mode == 'anonymous' and (user_id is not None or use_new_password):
@@ -81,7 +122,10 @@ class BrowserSession:
                 raise ValueError('登录需要明确的数字字符串用户 ID')
             self._identities()._owned_user(user_id)  # Validate ownership before touching the browser.
         if self.browser.started:
-            self.browser.close()  # No credential writes before the previous process is confirmed stopped.
+            try:
+                self.browser.close()  # No credential writes before the previous process is confirmed stopped.
+            except Exception:
+                self._abort('BROWSER_STOP_NOT_CONFIRMED')
             self._new_browser()
         self._save_state('STARTING')
         if mode == 'anonymous':
@@ -93,9 +137,13 @@ class BrowserSession:
                 raise ValueError('尚未生成新密码')
             password = self.identities.secret(user_id, field)
             state = self.environment.ensure()
+            self.ensure_browser()
             self.browser.state = {**state, 'app': {**state['app'], 'username': public['username'], 'password': password}}
             token = self.environment.resources.browser_owner_token(self.context)
-            self.browser.login(owner_token=token)
+            try:
+                self.browser.login(owner_token=token)
+            except Exception:
+                self._abort('HOST_LOGIN_FAILED')
             self.initialized = True
             self.identities.login_succeeded(user_id, use_new_password)
             self.host_login_user_id = user_id
@@ -103,6 +151,7 @@ class BrowserSession:
         return self.status()
 
     def fill_identity_secret(self, selector, user_id, field):
+        self._require_active()
         if not isinstance(selector, str) or not selector or len(selector) > 8000 or '\x00' in selector:
             raise ValueError('无效的密码输入框')
         if not self.browser.started:
@@ -120,15 +169,38 @@ class BrowserSession:
             if not isinstance(selector, str) or selector.startswith('-') or len(selector) > 8000:
                 raise ValueError('快照 selector 无效')
             command += ['-s', selector]
-        raw = self.browser.command(*command)
+        fallback = {}
+        try:
+            raw = self.browser.command(*command)
+        except BrowserCommandError as error:
+            if error.code != 'BROWSER_COMMAND_FAILED':
+                raise
+            raw = ''
+            fallback = {'snapshot_unavailable': True, 'observation_method': 'screenshot_and_page_metadata',
+                        'snapshot_error': {'code': error.code, 'cause': error.cause}}
         url = self.browser.command('get', 'url')
         path = self.context.evidence_dir / ('observation-%03d.txt' % self.counter)
-        record = {'url': url, 'snapshot': raw, 'action_result': self.last_action}
-        path.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding='utf-8')
         screenshot = path.with_suffix('.png').resolve()
         self.browser.command('screenshot', str(screenshot))
         if not screenshot.is_file() or not screenshot.stat().st_size:
             raise RuntimeError('截图没有生成')
+        if fallback:
+            text_selector = selector if selector is not None else 'header'
+            parts, errors = [], []
+            for args in (('get', 'title'), ('get', 'text', text_selector)):
+                try:
+                    parts.append(self.browser.command(*args))
+                except BrowserCommandError as error:
+                    if error.code != 'BROWSER_COMMAND_FAILED':
+                        raise
+                    errors.append({'command': list(args), 'code': error.code, 'cause': error.cause})
+            text = '\n'.join(parts)
+            maximum = min(self.config.snapshot_chars, 6000)
+            fallback.update(fallback_text=text[:maximum], fallback_text_total_chars=len(text),
+                            fallback_truncated=len(text) > maximum, text_selector=text_selector,
+                            fallback_errors=errors)
+        record = {'url': url, 'snapshot': raw, 'action_result': self.last_action, **fallback}
+        path.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding='utf-8')
         debug_event('observation', '页面观察 #%d' % self.counter,
                     {**record, 'snapshot_total_chars': len(raw), 'evidence_refs': [str(path.resolve()), str(screenshot)]},
                     source='tools/browser_session.py · observe')  # DEBUG_TRACE
@@ -139,7 +211,8 @@ class BrowserSession:
             display = raw[:half] + marker + raw[-half:]
         return {'url': url, 'snapshot': display,
                 'snapshot_total_chars': len(raw),
-                'truncated': len(raw) > self.config.snapshot_chars, 'action_result': self.last_action,
+                'truncated': len(raw) > self.config.snapshot_chars or fallback.get('fallback_truncated', False),
+                'action_result': self.last_action, **fallback,
                 'evidence_refs': [str(path.resolve()), str(screenshot)]}
 
     def close(self, context):

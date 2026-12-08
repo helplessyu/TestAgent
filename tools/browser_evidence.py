@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 from exceptions import IntegrationError
+from runtime.process_ownership import BrowserProcessTree
 from runtime.debug_trace import debug_event, debug_exception  # DEBUG_TRACE
 
 
@@ -33,12 +34,15 @@ class AgentBrowserEvidence:
         self.state = state
         self.headed = headed
         self.session = "e2e-card-" + uuid4().hex[:12]
+        self._created_session = self.session
         self.user_agent = "e2e-sql-evidence/" + self.session
         self.started = False
         self.command_timeout = 45
         self.deadline = None
         self.allowed_domains = None
         self.proxy = None
+        self.download_directory = None
+        self.processes = BrowserProcessTree()
 
     def command(self, *args, stdin=None):
         # DEBUG_TRACE_BEGIN: auth 操作仅记名称，参数、stdin、输出均不记录。
@@ -51,7 +55,7 @@ class AgentBrowserEvidence:
         try:
             output = self._command(*args, stdin=stdin)
         except Exception as error:
-            if isinstance(error, subprocess.TimeoutExpired):
+            if isinstance(error, (subprocess.TimeoutExpired, TimeoutError)):
                 error = BrowserCommandError(args, 'BROWSER_COMMAND_TIMEOUT')
             elif isinstance(error, OSError):
                 error = BrowserCommandError(args, 'BROWSER_COMMAND_START_FAILED')
@@ -86,9 +90,11 @@ class AgentBrowserEvidence:
                     raise TimeoutError("浏览器时间预算耗尽")
             launch = ["--headed"] if self.headed else []
             boundary = ["--allowed-domains", self.allowed_domains] if self.allowed_domains else []
+            if self.download_directory is not None:
+                boundary += ['--download-path', str(self.download_directory)]
             if self.proxy:
                 boundary += ['--proxy', self.proxy, '--proxy-bypass', '<-loopback>']
-            result = subprocess.run(
+            result = self.processes.run(
                 [self.binary, "--session", self.session, "--user-agent", self.user_agent, *launch, *boundary, *args],
                 input=stdin, stdout=stdout, stderr=stderr, encoding="utf-8", timeout=timeout,
             )
@@ -115,7 +121,7 @@ class AgentBrowserEvidence:
 
     def start(self, *, owner_token=None):
         self.started = True
-        commands = [self._cookie_command('e2eRopeOwner', owner_token, '--httpOnly')] if owner_token is not None else []
+        commands = [self._cookie_command('dataControlOwner', owner_token, '--httpOnly')] if owner_token is not None else []
         self._private_batch(*commands, ['set', 'viewport', '1440', '1000'])
 
     def fill_secret(self, selector, value):
@@ -149,5 +155,24 @@ class AgentBrowserEvidence:
 
     def close(self):
         if self.started:
-            self.command("close")
-            self.started = False
+            deadline, timeout = self.deadline, self.command_timeout
+            try:
+                self.deadline, self.command_timeout = None, min(timeout, 5)
+                graceful = False
+                try:
+                    self.command('close')
+                    graceful = True
+                except Exception:
+                    pass  # The owned process tree is the fallback, not another close command.
+                # A recovery instance owns its close CLI, not the previous daemon.
+                forced = self.processes.stop() and self.session == self._created_session
+                if not graceful and not forced:
+                    raise BrowserCommandError(['close'], 'BROWSER_STOP_NOT_CONFIRMED')
+                self.started = False
+                debug_event('browser.stop', '本会话进程回收已确认',
+                            {'session': self.session, 'graceful': graceful}, status='PASS',
+                            source='tools/browser_evidence.py · close')
+            finally:
+                self.deadline, self.command_timeout = deadline, timeout
+        else:
+            self.processes.stop()

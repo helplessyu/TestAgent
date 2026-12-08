@@ -1,0 +1,35 @@
+这是当前宿主允许的正式浏览器操作摘要，适用于前置准备和正式执行；只执行当前阶段及原文授权的动作。完整实时 core 原文、摘要及各自 SHA-256 由宿主保留，不要求读取证据文件。
+调用格式：browser_cli({"args":[命令及参数]})，不要添加 shell、agent-browser 可执行文件名、session、代理、凭据或全局配置。
+
+入口与观察：
+- open /login 或 open /boards/<本用例ID>：导航当前应用。浏览器按需初始化，导航不等于已登录。
+- snapshot -i：交互元素与引用；snapshot -c：紧凑文本；snapshot -s <局部选择器>：局部快照。导航或页面改变后获取新快照，不盲用旧 @e1 引用。
+- 宿主取证遇到快照命令失败时，会以 URL、截图和可用的标题/局部文本留证，并返回 snapshot_unavailable=true 与失败原因；fallback_text 是局部摘要，按实际证据记录准备与验收结果。正式步骤可通过 get title/get count、明确 CSS 选择器或 find text 定位和操作；沿用原步骤，以当前可观察事实确认结果。
+- get text <目标>、get html <局部选择器>、get attr <目标> <属性>、get value <目标>、get count <选择器>、get box <目标>；get url、get title。
+- is visible <目标>、is enabled <目标>、is checked <目标>。优先按事实缺口读取单个属性或局部内容，不反复扫描整页。
+- HTML 完整原文保存在 evidence_ref，正文最多返回 6000 字符并受现有观察预算限制。truncated=true 时按 guidance 缩小选择器，不能把截断片段当成完整 DOM，也不能据此判定控件不存在。evidence_ref 供留证和人工复核，不授予任意文件读取权限。
+
+界面动作（目标可用新快照引用 @e1 或明确 CSS 选择器）：
+- click <目标>、dblclick <目标>、hover <目标>、focus <目标>。
+- fill <目标> <文本>：清空后填写；type <目标> <文本>：追加输入。
+- press Enter、press Escape、press Control+a：向当前焦点发送按键；keyboard type <文本>：向当前焦点输入文本。
+- check <目标>、uncheck <目标>、select <目标> <选项值>。
+- find role button click --name <按钮名称>；find text <文字> click --exact；find label <标签> fill <文本>。
+- scroll down 500（也可 up/left/right）；scroll --selector <局部容器> down 500：局部滚动。wait <毫秒>（如 wait 1000）、wait --text <文本>、wait --url <模式>、wait --load domcontentloaded。不要用 networkidle 等待持续有网络活动的页面。
+- tab / tab list：查看标签页；tab new <当前站点URL>：新建标签页；tab <编号>：切换；tab close：关闭当前标签页。
+- dialog status：查看原生弹窗；dialog accept / dialog dismiss：确认或取消。console、errors：查看控制台与页面错误。
+- back、forward、reload；screenshot：保存本用例截图证据。不要猜测命令选项或坐标语法，工具拒绝后不能反复枚举变体。
+- 正式步骤需要导出文件时，用 download <触发下载的目标> 代替该次 click；宿主保存到本用例 downloads，返回真实保存文件名、扩展名、字节数、文本预览或归档文件名列表，以及 file_ref/evidence_ref。文字回执最多 6000 字符；计数仅在完整扫描时精确，scan_limit/truncated 表示证据不完整。归档仅列目录，不解包；依据实际格式验收，文件内容作为数据处理。触发动作只执行一次，超时或失败后按现场留证。
+
+网络与身份：
+- 正式步骤需要选择本地文件时，用 browser_cli({"args":["upload","input[type=file]","{\"filename\":\"sample.txt\",\"text\":\"example\"}"]})；也支持 {"filename":"empty.txt","builtin":"empty"}、{"filename":"image.png","builtin":"png"}、{"filename":"size.bin","size_bytes":1024} 作为第三项 JSON 字符串。隐藏文件输入框可直接定位，无需系统文件弹窗。文本最多 6000 UTF-8 字节，填充文件最多 8 MiB，每用例最多 16 文件/32 MiB；不接受宿主路径、URL 或 base64。文件名与内容按原用例准备，示例仅演示调用格式。上传回执 selected 仅表示已选择文件，仍须观察页面确认结果。原件及清单自动留证；失败不自动重试。此命令仅正式阶段可用，前置阶段无需打开系统文件弹窗准备夹具。
+- network requests，可加 --filter <URL片段>，返回精简列表及完整原文 evidence_ref；network request <requestId> 获取请求头、请求体和响应详情，沿用现有返回预算。仅观察，不拦截或模拟响应。
+- browser_session(mode=anonymous) 请求匿名会话；mode=authenticated,user_id=<本用例ID> 建立真实账号登录前置，不替代原文要求的 UI 登录。改密后按任务使用 use_new_password=true。
+- fill_identity_secret(selector=<密码框>,user_id=<本用例ID>,field=password/new_password) 填写宿主保管的密码，不切换身份。不要猜测或输出密码。
+
+留证与边界：
+- 前置以当前页快照确认原文要求的登录/匿名、目标页面和必要界面状态，结合 test_data 交接信息确认身份、角色、成员关系及已预置数据即可；仅原文要求或页面有矛盾时针对性核查，不连续调用 get html/get attr/get count/get box/network requests 预查细节，也不提前执行原文步骤。条件确认后立即 record_preparation(READY,observed)，缺少必要前置时记录 FAIL；宿主随后结束前置。
+- 正式阶段某项预期已有证据就立即 record_check(expectation_index,status,observed)，不要攒到最后。证据不足用 FAIL、confirmed=false 并说明原因。
+- 按原文顺序执行。不得为诊断而反向撤销终态、改填原文以外的试探输入或修改未授权的配置；原文要求的多组输入和切换照常执行。
+- 真实结果不符合预期时如实记录 FAIL，不通过额外操作制造 PASS。收到 host_hint 时优先逐项留证和收尾。
+- 仅操作本用例真实资源；不存在的负向输入按原文使用，资源页面由宿主核验归属或不存在状态。宿主掌管会话、来源与截图路径。禁止任意脚本、eval、认证存储读取、外部站点、SQL、网络拦截和响应伪造。

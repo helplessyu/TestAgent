@@ -4,7 +4,7 @@
 
 **Goal:** Every mutable business dependency used by a case is created for, and owned by, that case.
 
-**Architecture:** Keep the existing INSERT planner, document scheduler, and Data Rope cleanup. Restrict reference probes and foreign-key writes to the current creator; create the default browser actor inside the case sandbox, with private credentials restored after cleanup.
+**Architecture:** Keep the existing INSERT planner, document scheduler, and Data Control cleanup. Restrict reference probes and foreign-key writes to the current creator; create the default browser actor inside the case sandbox, with private credentials restored after cleanup.
 
 **Tech Stack:** Python/unittest, PostgreSQL trigger registry, existing Chat2DB and agent-browser adapters.
 
@@ -48,7 +48,7 @@ Files: runtime/document_sandbox.py, runtime/case_identity.py, tools/browser_sess
 
 ## Task 3: Enforce database ownership and verify integration
 
-Files: tools/data_rope.sql, tools/install_data_rope.py, tests/test_case_data_lifecycle.py, integration tests, README.md.
+Files: tools/data_control.sql, tools/install_data_control.py, tests/test_case_data_lifecycle.py, integration tests, README.md.
 
 - [x] Write live regression assertions for old-user and other-case FK references, owned generic FK inserts/updates, and cleanup.
 - [x] Remove the user-FK exemption, bump the case-data policy version, and update installation checks.
@@ -81,9 +81,9 @@ The user clarified that ownership rejection is only a fallback. The planner must
 Follow-up verification: 278 default tests (267 passed, 11 skipped) and two enabled live ownership/schema checks passed. Logs: `.runs/case-owned-prerequisites-full.log` and `.runs/case-owned-prerequisites-live.log`. This proves metadata and instructions are supplied before SQL generation, not a guarantee of every future model decision; paid model-driven scenarios were not rerun.
 
 
-### 2026-11-19：统一 Data Rope 归属和清理
+### 2026-11-19：统一 Data Control 归属和清理
 
 - 删除逐行业务 UUID 标记校验、归属列交集、UUID DELETE 解析、关系表免标记白名单、UUID 全库文本扫描，以及清理失败后执行模型 DELETE 的回退。
 - 全表使用 registry 的文档 owner + 用例 creator + 行主键定位。保留 INSERT 子集、真实外键同用例校验、冻结 SQL 及用例归属行数校验。
-- teardownSql 保留接口格式，仅允许宿主给定的本用例 Rope 调用；实际回收由宿主执行。临时账号指纹仍用于避免唯一键冲突，不用于归属或清理。
-- 新增本地无模型验证：不带 UUID 的 label/card_label 创建成功，标签改名后摘要变化，宿主清理核验已登记行。日志：`.runs/rope-only-live.log`。
+- teardownSql 保留接口格式，仅允许宿主给定的本用例 DataControl 调用；实际回收由宿主执行。临时账号指纹仍用于避免唯一键冲突，不用于归属或清理。
+- 新增本地无模型验证：不带 UUID 的 label/card_label 创建成功，标签改名后摘要变化，宿主清理核验已登记行。日志：`.runs/data_control-only-live.log`。

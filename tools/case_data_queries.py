@@ -19,15 +19,15 @@ class CaseDataQueries:
     def stats(self, run_id, *, lease_id=None):
         owner, creator = str(UUID(lease_id or run_id)), str(UUID(run_id))
         tables = json.loads(self.environment.query(
-            "SELECT coalesce(json_agg(DISTINCT table_name),'[]'::json) FROM e2e_rope.resources "
+            "SELECT coalesce(json_agg(DISTINCT table_name),'[]'::json) FROM data_control.resources "
             "WHERE run_id='%s'::uuid AND creator_run_id='%s'::uuid AND NOT retired;"
             % (owner, creator)))
         if not set(tables) <= set(self.environment.table_names()):
-            raise IntegrationError('Data Rope', 'INVALID_REGISTERED_TABLE')
+            raise IntegrationError('Data Control', 'INVALID_REGISTERED_TABLE')
         counts = {}
         for table in sorted(tables):
             quoted = '"' + table.replace('"', '""') + '"'
-            predicate = ("EXISTS (SELECT 1 FROM e2e_rope.resources r WHERE r.run_id='%s'::uuid "
+            predicate = ("EXISTS (SELECT 1 FROM data_control.resources r WHERE r.run_id='%s'::uuid "
                          "AND r.creator_run_id='%s'::uuid AND r.table_name=%s AND r.row_id=t.id "
                          "AND NOT r.retired)" % (owner, creator, sql_literal(table)))
             counts[table] = json.loads(self.environment.query(
@@ -81,7 +81,7 @@ class CaseDataQueries:
                     continue
                 target = '"' + parent['table'].replace('"', '""') + '"'
                 key = '"' + parent['key'].replace('"', '""') + '"'
-                valid = self.environment.query("SELECT EXISTS (SELECT 1 FROM e2e_rope.resources r "
+                valid = self.environment.query("SELECT EXISTS (SELECT 1 FROM data_control.resources r "
                     f"JOIN public.{target} p ON p.id=r.row_id "
                     f"WHERE r.run_id='{owner}'::uuid AND r.creator_run_id='{creator}'::uuid "
                     "AND r.table_name=" + sql_literal(parent['table']) +
@@ -97,7 +97,7 @@ class CaseDataQueries:
                 continue
             if (parent['table'], parent_id) in created_rows:
                 continue
-            valid = self.environment.query("SELECT EXISTS (SELECT 1 FROM e2e_rope.resources r "
+            valid = self.environment.query("SELECT EXISTS (SELECT 1 FROM data_control.resources r "
                 f"WHERE r.run_id='{owner}'::uuid AND r.creator_run_id='{creator}'::uuid "
                 "AND r.table_name=" + sql_literal(parent['table']) +
                 f" AND r.row_id={parent_id} AND NOT r.retired)::text;")
@@ -131,7 +131,7 @@ class CaseDataQueries:
         quoted_table = 'public."' + table.replace('"', '""') + '"'
         predicate = range_predicate(filters, 't')
         owner, creator = str(UUID(context.lease_id or context.run_id)), str(UUID(context.run_id))
-        where = (" WHERE EXISTS (SELECT 1 FROM e2e_rope.resources r "
+        where = (" WHERE EXISTS (SELECT 1 FROM data_control.resources r "
                  f"WHERE r.run_id='{owner}'::uuid AND r.creator_run_id='{creator}'::uuid "
                  "AND r.table_name=" + sql_literal(table) + " AND r.row_id=t.id AND NOT r.retired)")
         if predicate:

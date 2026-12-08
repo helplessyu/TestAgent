@@ -6,6 +6,7 @@ from pathlib import Path
 from dataclasses import replace
 import shutil
 import time
+import threading
 from uuid import uuid4
 
 from json_repair import repair_json
@@ -18,7 +19,7 @@ from contracts.data_plan import parse_data_plan, unique_object
 from tools.opencode_process import OpenCodeProcess
 from tools.opencode_tool_bridge import OpenCodeToolBridge
 from tools.chat2db_cli import Chat2DBCLI
-from tools.app_probe import ApplicationProbe
+from tools.api_probe import APIProbe
 from tools.planning_browser import PlanningBrowserProbe
 from tools.planning_prompt import planning_prompt
 
@@ -32,11 +33,12 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
         self.config = config if config is not None else load_opencode_config()
         self.environment = environment
         self.plans = {}
+        self._abort_event = threading.Event()
 
     def _run(self, prompt, directory):
         directory = directory.resolve()
         permission = {'*': 'deny', 'skill': {'*': 'deny', 'chat2db-cli': 'allow'},
-                      'chat2db_cli': 'allow', 'app_probe': 'allow',
+                      'chat2db_cli': 'allow', 'api-probe': 'allow',
                       'read': 'deny', 'external_directory': 'deny'}
         if getattr(self, 'browser_enabled', False):
             permission['doom_loop'] = 'allow'
@@ -63,7 +65,7 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
         shutil.copyfile(source, skill_dir / 'SKILL.md')
         tool_dir = directory / '.opencode/tools'
         tool_dir.mkdir()
-        for name in ('chat2db_cli', 'app_probe'):
+        for name in ('chat2db_cli', 'api-probe'):
             shutil.copyfile(Path(__file__).with_name('opencode_sql') / (name + '.ts'), tool_dir / (name + '.ts'))
         provenance = {'name': 'chat2db-cli', 'version': '0.2.1-project.4', 'variant': 'project',
                       'source': str(source), 'upstream_version': '0.2.1',
@@ -82,6 +84,8 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
         return provenance
 
     def prepare(self, request, context, *, board_target=None):
+        self._abort_event.clear()
+        self._abort_cause = None
         started = time.monotonic()
         self.root_directory = context.evidence_dir / ('opencode-' + uuid4().hex)
         self.deadline = started + self.config.timeout
@@ -89,7 +93,7 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
         target_config = getattr(self.environment, 'chat2db_config', None)
         self.cli = Chat2DBCLI(config=target_config, environment=self.environment, board_target=board_target,
                              resource_plan=context.resource_plan, context=context)
-        self.probe = ApplicationProbe(self.environment, context)
+        self.probe = APIProbe(self.environment, context)
         self.browser_probe, self.bridge = None, None
         self.browser_used, self.browser_skill_loaded, self.callbacks_stopped = False, False, True
         self.tool_calls, self.model_steps, self.tool_evidence, self.phase_events, self.stage_records = 0, 0, [], [], []
@@ -107,7 +111,7 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
                     browser_enabled=self.browser_enabled, evidence=self.tool_evidence, missing=missing)
                 plan = self._run_stage(prompt, directory, provenance)
                 if self.probe.unsettled and plan['status'] != 'FAIL':
-                    raise IntegrationError('Application probe', 'UNSETTLED_WRITE')
+                    raise IntegrationError('API probe', 'UNSETTLED_WRITE')
                 if plan['status'] != 'NEED_BROWSER':
                     break
                 if self.browser_enabled:
@@ -237,12 +241,12 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
                     tool == 'skill' and state.get('input', {}).get('name') == 'agent-browser')
                 if browser_tool and not self.browser_enabled:
                     raise IntegrationError('OpenCode', 'BROWSER_NOT_ENABLED')
-                if tool in {'chat2db_cli', 'app_probe', 'browser_cli'}:
+                if tool in {'chat2db_cli', 'api-probe', 'browser_cli'}:
                     arguments = state.get('input', {})
                     try:
                         if tool == 'chat2db_cli':
                             self.cli.validate(arguments.get('args'))
-                        elif tool == 'app_probe':
+                        elif tool == 'api-probe':
                             self.probe.validate(arguments)
                         elif (set(arguments) != {'args'} or not isinstance(arguments['args'], list)):
                             raise ValueError('browser_cli 需要 args 参数数组')
@@ -360,9 +364,9 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
             raise IntegrationError('OpenCode', 'BROWSER_NOT_ENABLED')
         if time.monotonic() >= self.deadline:
             raise ValueError('CLI planning deadline exhausted')
-        if (not isinstance(args, dict) or name not in {'chat2db_cli', 'app_probe', 'browser_cli'}
+        if (not isinstance(args, dict) or name not in {'chat2db_cli', 'api-probe', 'browser_cli'}
                 or (name in {'chat2db_cli', 'browser_cli'} and set(args) != {'args'})):
-            raise ValueError('Only chat2db_cli(args), app_probe and browser_cli(args) are supported')
+            raise ValueError('Only chat2db_cli(args), api-probe and browser_cli(args) are supported')
         self.tool_calls += 1
         if self.tool_calls > 40:
             raise ValueError('CLI planning budget exhausted')
@@ -371,9 +375,15 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
             write_json({'run_id': self.planning_context.run_id, 'case_id': self.planning_context.case_id,
                         'directory': str(self.browser_probe.directory), 'worker_stopped': False},
                        self.planning_context.evidence_dir / 'planning-browser.json')
-            result = self.browser_probe.run(args)
+            try:
+                result = self.browser_probe.run(args)
+            except IntegrationError as error:
+                if error.code == 'BROWSER_SESSION_ABORTED':
+                    self._abort_cause = error.cause
+                    self._abort_event.set()
+                raise
         else:
-            if name == 'app_probe':
+            if name == 'api-probe':
                 self.probe.validate(args)
             result = self.cli.run(args['args']) if name == 'chat2db_cli' else self.probe.run(args)
         self.tool_evidence.append({'tool': name, 'arguments': args, 'result': result})

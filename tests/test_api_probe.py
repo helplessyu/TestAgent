@@ -14,9 +14,9 @@ OWNER = '042c1699-6cd4-4e5d-a811-9417706eb649'
 CASE = 'b31ae4e1-0ede-4577-84e1-18e57ac0643c'
 
 
-class AppProbeTests(unittest.TestCase):
+class APIProbeTests(unittest.TestCase):
     def setUp(self):
-        from tools.app_probe import ApplicationProbe
+        from tools.api_probe import APIProbe
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.context = RunContext(CASE, 'case#1', Path(self.tmp.name), lease_id=OWNER)
@@ -26,7 +26,7 @@ class AppProbeTests(unittest.TestCase):
             'worker': {'sandbox': True, 'user_id': '10'}}
         self.env.case_account = {'user_id': '10', 'password': 'private-password'}
         self.env.resources.browser_owner_token.return_value = 'private-owner-token'
-        self.probe = ApplicationProbe(self.env, self.context)
+        self.probe = APIProbe(self.env, self.context)
 
     def test_catalog_is_read_only_and_documents_distinct_operations(self):
         result = self.probe.run({'action': 'catalog'})
@@ -99,7 +99,7 @@ class AppProbeTests(unittest.TestCase):
 
     def test_target_and_move_destination_are_checked_before_authentication(self):
         with patch.object(self.probe, '_owned', side_effect=[None, ValueError('not owned')]) as owned, \
-                patch('tools.app_probe.ApplicationAPI') as api:
+                patch('tools.api_probe.ApplicationAPI') as api:
             result = self.probe.run({'action': 'update', 'resource': 'card', 'id': '42',
                                      'values': {'listId': '999', 'position': 1}})
         self.assertFalse(result['ok'])
@@ -113,15 +113,15 @@ class AppProbeTests(unittest.TestCase):
             ('delete', None, 'DELETE', '/api/cards/42'),
         ]:
             with self.subTest(action=action), TemporaryDirectory() as directory:
-                from tools.app_probe import ApplicationProbe
-                probe = ApplicationProbe(self.env, RunContext(CASE, 'case#1', Path(directory), lease_id=OWNER))
+                from tools.api_probe import APIProbe
+                probe = APIProbe(self.env, RunContext(CASE, 'case#1', Path(directory), lease_id=OWNER))
                 public, api = Mock(), Mock()
                 public.request.return_value = {'item': 'private-access-token'}
                 api.request.return_value = {'item': {'id': '42', 'name': 'probe'}}
                 args = {'action': action, 'resource': 'card', 'id': '42'}
                 if values is not None:
                     args['values'] = values
-                with patch('tools.app_probe.ApplicationAPI', side_effect=[public, api]) as factory, \
+                with patch('tools.api_probe.ApplicationAPI', side_effect=[public, api]) as factory, \
                         patch.object(probe, '_owned'), \
                         patch.object(probe, '_registry', side_effect=[set(), {('action', '55')}]), \
                         patch.object(probe, '_row', return_value={'type': 'realEvent', 'data': {'actual': True}}):
@@ -129,29 +129,29 @@ class AppProbeTests(unittest.TestCase):
                 self.assertTrue(result['ok'], result)
                 self.assertNotIn('response', result['data'])
                 self.assertNotIn('target_before', result['data'])
-                self.assertIn('response', json.loads((Path(directory) / 'app-probe.json').read_text())['requests'][0]['result'])
+                self.assertIn('response', json.loads((Path(directory) / 'api-probe.json').read_text())['requests'][0]['result'])
                 self.assertEqual(result['data']['new_records'][0]['row']['type'], 'realEvent')
                 api.request.assert_any_call(expected_method, expected_path, values)
                 self.assertEqual(factory.call_args_list[0].kwargs['headers']['Cookie'],
-                                 'e2eRopeOwner=private-owner-token')
+                                 'dataControlOwner=private-owner-token')
                 self.assertEqual(factory.call_args_list[1].kwargs['headers']['Authorization'],
                                  'Bearer private-access-token')
-                text = json.dumps(result) + (Path(directory) / 'app-probe.json').read_text()
+                text = json.dumps(result) + (Path(directory) / 'api-probe.json').read_text()
                 for secret in ('private-password', 'private-owner-token', 'private-access-token'):
                     self.assertNotIn(secret, text)
 
     def test_uncertain_mutation_blocks_retries_across_generator_sessions(self):
-        from tools.app_probe import ApplicationProbe
+        from tools.api_probe import APIProbe
         public, api = Mock(), Mock()
         public.request.return_value = {'item': 'private-access-token'}
         api.request.side_effect = IntegrationError('4gaBoards', 'NETWORK_ERROR')
-        with patch('tools.app_probe.ApplicationAPI', side_effect=[public, api]), \
+        with patch('tools.api_probe.ApplicationAPI', side_effect=[public, api]), \
                 patch.object(self.probe, '_owned'), patch.object(self.probe, '_registry', return_value=set()), \
                 patch.object(self.probe, '_row', return_value={}):
             failed = self.probe.run({'action': 'delete', 'resource': 'card', 'id': '42'})
         self.assertFalse(failed['ok'])
-        again = ApplicationProbe(self.env, self.context)
-        with patch('tools.app_probe.ApplicationAPI') as transport:
+        again = APIProbe(self.env, self.context)
+        with patch('tools.api_probe.ApplicationAPI') as transport:
             blocked = again.run({'action': 'delete', 'resource': 'card', 'id': '42'})
         self.assertFalse(blocked['ok'])
         transport.assert_not_called()
@@ -190,28 +190,28 @@ class AppProbeTests(unittest.TestCase):
         self.assertIn('"status":"FAIL"', result['error']['message'])
 
     def test_malformed_success_response_stays_uncertain_and_blocks_the_next_write(self):
-        from tools.app_probe import ApplicationProbe
+        from tools.api_probe import APIProbe
         for response in [None, [], 'unexpected', {'item': None}, {'item': []}, {'item': {}}]:
             with self.subTest(response=response), TemporaryDirectory() as directory:
-                probe = ApplicationProbe(self.env, RunContext(CASE, 'case#1', Path(directory), lease_id=OWNER))
+                probe = APIProbe(self.env, RunContext(CASE, 'case#1', Path(directory), lease_id=OWNER))
                 public, api = Mock(), Mock()
                 public.request.return_value = {'item': 'private-access-token'}
                 api.request.return_value = response
-                with patch('tools.app_probe.ApplicationAPI', side_effect=[public, api]), \
+                with patch('tools.api_probe.ApplicationAPI', side_effect=[public, api]), \
                         patch.object(probe, '_owned'), patch.object(probe, '_registry', return_value=set()), \
                         patch.object(probe, '_row', return_value={}):
                     result = probe.run({'action': 'create', 'resource': 'card', 'id': '42',
                                         'values': {'name': 'probe', 'position': 1}})
                 self.assertEqual(result['error']['code'], 'PROBE_UNCERTAIN')
                 self.assertTrue(probe.unsettled)
-                restored = ApplicationProbe(self.env, probe.context)
-                with patch('tools.app_probe.ApplicationAPI') as transport:
+                restored = APIProbe(self.env, probe.context)
+                with patch('tools.api_probe.ApplicationAPI') as transport:
                     self.assertFalse(restored.run({'action': 'delete', 'resource': 'card', 'id': '42'})['ok'])
                 transport.assert_not_called()
 
     def test_move_destination_is_checked_after_owned_actor_and_target(self):
         with patch.object(self.probe, '_owned', side_effect=[None, None, ValueError('other case')]) as owned, \
-                patch('tools.app_probe.ApplicationAPI') as api:
+                patch('tools.api_probe.ApplicationAPI') as api:
             result = self.probe.run({'action': 'update', 'resource': 'card', 'id': '42',
                                      'values': {'listId': '999', 'position': 1}})
         self.assertFalse(result['ok'])
@@ -220,31 +220,31 @@ class AppProbeTests(unittest.TestCase):
 
     def test_existing_shared_actor_and_restricted_scopes_cannot_probe(self):
         self.env.ensure.return_value['worker']['sandbox'] = False
-        with patch('tools.app_probe.ApplicationAPI') as api:
+        with patch('tools.api_probe.ApplicationAPI') as api:
             result = self.probe.run({'action': 'delete', 'resource': 'list', 'id': '42'})
         self.assertFalse(result['ok'])
         api.assert_not_called()
 
     def test_started_request_survives_restart_and_blocks_mutations(self):
-        from tools.app_probe import ApplicationProbe
+        from tools.api_probe import APIProbe
         self.probe.record['requests'].append({'arguments': {'action': 'delete', 'resource': 'card', 'id': '42'},
                                                'status': 'STARTED'})
         self.probe.path.write_text(json.dumps(self.probe.record), encoding='utf-8')
-        restored = ApplicationProbe(self.env, self.context)
+        restored = APIProbe(self.env, self.context)
         self.assertTrue(restored.unsettled)
-        with patch('tools.app_probe.ApplicationAPI') as api:
+        with patch('tools.api_probe.ApplicationAPI') as api:
             self.assertFalse(restored.run({'action': 'delete', 'resource': 'card', 'id': '42'})['ok'])
         api.assert_not_called()
         self.assertEqual(restored.run({'action': 'catalog'})['data']['previous_requests'][0]['status'], 'STARTED')
 
     def test_catalog_exposes_failure_evidence_to_a_fresh_planning_session(self):
-        from tools.app_probe import ApplicationProbe
+        from tools.api_probe import APIProbe
         self.probe.record['requests'].append({'arguments': {'action': 'delete', 'resource': 'card', 'id': '42'},
             'status': 'UNCERTAIN', 'phase': 'operation', 'error_code': 'HTTP_500',
             'observed_after_failure': {'target_after': None,
                 'new_records': [{'table': 'archive', 'id': '43', 'row': {'original_record': {'id': '42'}}}]}})
         self.probe.path.write_text(json.dumps(self.probe.record), encoding='utf-8')
-        history = ApplicationProbe(self.env, self.context).run({'action': 'catalog'})['data']['previous_requests']
+        history = APIProbe(self.env, self.context).run({'action': 'catalog'})['data']['previous_requests']
         self.assertEqual(history[0]['cause'], 'HTTP_500')
         self.assertEqual(history[0]['records'], [{'table': 'archive', 'id': '43'}])
         self.assertNotIn('target_after', history[0])
@@ -253,23 +253,23 @@ class AppProbeTests(unittest.TestCase):
         public, api = Mock(), Mock()
         public.request.return_value = {'item': 'private-access-token'}
         api.request.return_value = {'item': {'id': '42'}}
-        with patch('tools.app_probe.ApplicationAPI', side_effect=[public, api]), \
+        with patch('tools.api_probe.ApplicationAPI', side_effect=[public, api]), \
                 patch.object(self.probe, '_owned'), patch.object(self.probe, '_registry', return_value=set()), \
                 patch.object(self.probe, '_row', return_value={}), \
-                patch('tools.app_probe.write_json', side_effect=[None, OSError('disk full')]):
+                patch('tools.api_probe.write_json', side_effect=[None, OSError('disk full')]):
             with self.assertRaises(OSError):
                 self.probe.run({'action': 'delete', 'resource': 'card', 'id': '42'})
         self.assertTrue(self.probe.unsettled)
-        with patch('tools.app_probe.ApplicationAPI') as transport:
+        with patch('tools.api_probe.ApplicationAPI') as transport:
             result = self.probe.run({'action': 'delete', 'resource': 'card', 'id': '42'})
         self.assertFalse(result['ok'])
         transport.assert_not_called()
 
     def test_restricted_write_scope_rejects_probes_before_transport(self):
         from dataclasses import replace
-        from tools.app_probe import ApplicationProbe
-        scoped = ApplicationProbe(self.env, replace(self.context, resource_plan={'writes': []}))
-        with patch('tools.app_probe.ApplicationAPI') as api:
+        from tools.api_probe import APIProbe
+        scoped = APIProbe(self.env, replace(self.context, resource_plan={'writes': []}))
+        with patch('tools.api_probe.ApplicationAPI') as api:
             self.assertFalse(scoped.run({'action': 'delete', 'resource': 'card', 'id': '42'})['ok'])
         api.assert_not_called()
 
@@ -277,20 +277,20 @@ class AppProbeTests(unittest.TestCase):
         self.env.query.return_value = 'true'
         self.env.table_structure.return_value = {'columns': [{'name': 'id', 'type': 'int8'}]}
         self.env.case_data.sample_rows.return_value = []
-        with patch('tools.app_probe.ApplicationAPI') as api:
+        with patch('tools.api_probe.ApplicationAPI') as api:
             result = self.probe.run({'action': 'observe', 'table': 'card', 'id': '42'})
         self.assertEqual(result, {'ok': True, 'data': None})
         api.assert_not_called()
 
 
-@unittest.skipUnless(os.environ.get('E2E_APP_PROBE_INTEGRATION') == '1', 'Opt-in real application probe')
-class LiveAppProbeTests(unittest.TestCase):
+@unittest.skipUnless(os.environ.get('E2E_API_PROBE_INTEGRATION') == '1', 'Opt-in real API probe')
+class LiveAPIProbeTests(unittest.TestCase):
     def test_api_formats_and_case_cleanup_without_a_model(self):
         from config import _settings
         from runtime.document_sandbox import DocumentSandbox
-        from tools.app_probe import ApplicationProbe
+        from tools.api_probe import APIProbe
         from tools.direct_environment import DirectEnvironment
-        key = _settings()['E2E_ROPE_SIGNING_KEY']
+        key = _settings()['DATA_CONTROL_SIGNING_KEY']
         env = DirectEnvironment(signing_key=key)
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -300,7 +300,7 @@ class LiveAppProbeTests(unittest.TestCase):
             context = RunContext(str(uuid4()), 'probe-live#1', root, lease_id=owner)
             try:
                 target = sandbox.open_case(context)
-                probe = ApplicationProbe(env, context)
+                probe = APIProbe(env, context)
                 def invoke(action, resource, row_id, values=None):
                     args = {'action': action, 'resource': resource, 'id': row_id}
                     if values is not None:
@@ -339,7 +339,7 @@ class LiveAppProbeTests(unittest.TestCase):
                 sandbox.finish_case()
                 list_context = RunContext(str(uuid4()), 'probe-live#2', root / 'list-delete', lease_id=owner)
                 target = sandbox.open_case(list_context)
-                probe = ApplicationProbe(env, list_context)
+                probe = APIProbe(env, list_context)
                 created_list = invoke('create', 'list', target['board_id'], {
                     'name': 'Delete probe list', 'position': 500000, 'isCollapsed': False})
                 list_id = created_list['target']['id']
@@ -355,7 +355,7 @@ class LiveAppProbeTests(unittest.TestCase):
                 sandbox.close()
             self.assertFalse(env.resources.lock.exists())
             self.assertEqual(env.stats(context.run_id, lease_id=owner)['ownedRows'], 0)
-            self.assertEqual(env.query("SELECT count(*)::text FROM e2e_rope.resources WHERE run_id='"
+            self.assertEqual(env.query("SELECT count(*)::text FROM data_control.resources WHERE run_id='"
                                       + owner + "'::uuid AND NOT retired;"), '0')
             for table, row_id in registry:
                 self.assertEqual(env.query(f'SELECT count(*)::text FROM public."{table}" WHERE id={row_id};'), '0')

@@ -18,10 +18,10 @@ class DocumentSandbox:
 
     def open(self):
         env, context = self.environment, self.context
-        if env.query("SELECT (e2e_rope.triggers_ready() "
-                     "AND to_regprocedure('e2e_rope.case_data_policy_version()') IS NOT NULL "
-                     "AND e2e_rope.case_data_policy_version()=4 AND to_regprocedure('e2e_rope.quarantine_run(uuid,text)') IS NOT NULL)::text;") != 'true':
-            raise IntegrationNotConfigured('用例数据保护尚未安装：请在无活跃运行时更新执行 tools/data_rope.sql')
+        if env.query("SELECT (data_control.triggers_ready() "
+                     "AND to_regprocedure('data_control.case_data_policy_version()') IS NOT NULL "
+                     "AND data_control.case_data_policy_version()=4 AND to_regprocedure('data_control.quarantine_run(uuid,text)') IS NOT NULL)::text;") != 'true':
+            raise IntegrationNotConfigured('用例数据保护尚未安装：请在无活跃运行时更新执行 tools/data_control.sql')
         env.resources.acquire(context)
 
     def open_case(self, context):
@@ -39,8 +39,8 @@ class DocumentSandbox:
 DO $sandbox$
 DECLARE p bigint; b bigint; l bigint; collapsed boolean; i integer;
 BEGIN
-    IF e2e_rope.case_data_policy_version() IS DISTINCT FROM 4 THEN
-        RAISE EXCEPTION 'ROPE_CASE_POLICY_REQUIRED: update tools/data_rope.sql';
+    IF data_control.case_data_policy_version() IS DISTINCT FROM 4 THEN
+        RAISE EXCEPTION 'DATA_CONTROL_CASE_POLICY_REQUIRED: update tools/data_control.sql';
     END IF;
     INSERT INTO public.user_account (id,username,email,name,password,is_admin,last_login,created_by_id)
         VALUES ({user_id},{sql_literal(username)},{sql_literal('actor-' + context.run_id + '@e2e.invalid')},
@@ -70,7 +70,7 @@ END $sandbox$;
             "SELECT json_build_object('user_id',p.created_by_id::text,'project_id',p.id::text,"
             "'board_id',b.id::text,'list_id',l.id::text,'list_name',l.name) "
             "FROM public.project p JOIN public.board b ON b.project_id=p.id "
-            "JOIN public.list l ON l.board_id=b.id JOIN e2e_rope.resources r "
+            "JOIN public.list l ON l.board_id=b.id JOIN data_control.resources r "
             "ON r.table_name='project' AND r.row_id=p.id "
             f"WHERE r.run_id='{UUID(context.lease_id or context.run_id)}'::uuid "
             f"AND r.creator_run_id='{UUID(context.run_id)}'::uuid "

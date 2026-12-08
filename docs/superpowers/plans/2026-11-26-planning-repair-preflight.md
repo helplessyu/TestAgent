@@ -4,13 +4,13 @@
 
 **Goal:** Feed repairable answer, policy and PostgreSQL candidate errors back to OpenCode without committing preflight rows.
 
-**Architecture:** Use a specific planning-output exception only at the final-answer boundary. Keep two fresh-session attempts. After local validation, RunResources passes raw INSERTs to an e2e_rope subtransaction with database-trigger registration that calls apply_setup, forces deferred checks, records the registration delta and rolls back via a dedicated sentinel. Never expose raw PostgreSQL messages or detail. Preserve infrastructure failures and formal setup behavior.
+**Architecture:** Use a specific planning-output exception only at the final-answer boundary. Keep two fresh-session attempts. After local validation, RunResources passes raw INSERTs to an data_control subtransaction with database-trigger registration that calls apply_setup, forces deferred checks, records the registration delta and rolls back via a dedicated sentinel. Never expose raw PostgreSQL messages or detail. Preserve infrastructure failures and formal setup behavior.
 
 **Spec:** User approved implementation of items 1–4 in the preceding review, retaining previous scope/quality/cost constraints. Session continuation is excluded.
 
 ## Constraints and decisions
 
-- Business columns, indexes and constraints remain unchanged. Database triggers own registration and guards; preflight uses existing e2e_rope management functions.
+- Business columns, indexes and constraints remain unchanged. Database triggers own registration and guards; preflight uses existing data_control management functions.
 - Preflight guarantees no persisted candidate business rows or resource registrations, not unchanged sequences or arbitrary external effects.
 - Inspect existing trigger/default metadata before live business-table preflight; tests only create their own data.
 - Reuse apply_setup for owner validation, locks and write context; do not duplicate execution policy.
@@ -42,6 +42,6 @@
 - Final complete suite with E2E_PREFLIGHT_INTEGRATION=1: 334 tests, OK, 14 unrelated opt-in tests skipped.
 - Real PostgreSQL checks: successful candidates report the registration delta excluding an existing own seed; NOT NULL (23502), invalid boolean (22P02), UNIQUE (23505), and deferred UNIQUE all roll back. Failed and successful candidates leave zero candidate user/prefs rows and registrations. Stubbed planning then repairs a real DB-rejected candidate and passes preflight without committing it.
 - Live test cleanup uses RunResources.release, including local-lock release. The initial fixture cleanup omitted lock release; after verifying the own run's CLEAN result, its stale test lock was removed and both tests passed. No production cleanup behavior changed.
-- Checked user_account/user_prefs metadata: no custom triggers; live fixture IDs are explicit, so their next_id defaults are not invoked. Deferred-constraint fixture DDL is confined to e2e_rope and rolled back.
+- Checked user_account/user_prefs metadata: no custom triggers; live fixture IDs are explicit, so their next_id defaults are not invoked. Deferred-constraint fixture DDL is confined to data_control and rolled back.
 - Guarded installation succeeded after verifying no active runs/batches. Only management schema changes were installed. No model calls, session continuation or sandbox changes.
 - Independent targeted review found no important issues. Stale active behavior wording removed from README; scoped whitespace check passed.

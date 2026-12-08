@@ -2,7 +2,7 @@
 
 from config import _settings
 
-from agents.scenario_agent import ScenarioAgent
+from tools.scenario_evaluator import ScenarioEvaluator
 
 
 def build_pipeline(options, *, environment=None):
@@ -10,7 +10,7 @@ def build_pipeline(options, *, environment=None):
     from tools.direct_environment import DirectEnvironment
     from workflow.runner import GraphOrchestrator
     from runtime.document_sandbox import DocumentSandbox
-    environment = environment if environment is not None else DirectEnvironment(options.runtime, signing_key=_settings().get('E2E_ROPE_SIGNING_KEY'))
+    environment = environment if environment is not None else DirectEnvironment(options.runtime, signing_key=_settings().get('DATA_CONTROL_SIGNING_KEY'))
     headed = getattr(options, "headed", False)
     from tools.opencode_sql import OpenCodeSQLGenerator
     generator = OpenCodeSQLGenerator(environment=environment)
@@ -24,14 +24,14 @@ def build_pipeline(options, *, environment=None):
         from exceptions import IntegrationNotConfigured
         resources = environment.resources
         if not isinstance(resources.signing_key, str):
-            resources.signing_key = _settings().get('E2E_ROPE_SIGNING_KEY')
+            resources.signing_key = _settings().get('DATA_CONTROL_SIGNING_KEY')
         if not resources.signing_key:
-            raise IntegrationNotConfigured('独立用例运行需要 E2E_ROPE_SIGNING_KEY，以隔离 DIRTY 后的旧请求')
+            raise IntegrationNotConfigured('独立用例运行需要 DATA_CONTROL_SIGNING_KEY，以隔离 DIRTY 后的旧请求')
         if resources.batch_id is None:
             resources.verify_parallel_target(resources.signing_key)
         return DocumentSandbox(environment, context)
 
-    return GraphOrchestrator(ScenarioAgent(), DirectDataAgent(environment, generator),
+    return GraphOrchestrator(ScenarioEvaluator(), DirectDataAgent(environment, generator),
                              browser, debug=getattr(options, 'debug', True),  # DEBUG_TRACE
                              sandbox_factory=sandbox_factory,
                              renew_factory=lambda: build_pipeline(options, environment=environment.fresh()))

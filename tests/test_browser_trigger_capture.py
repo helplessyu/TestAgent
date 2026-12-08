@@ -25,7 +25,7 @@ class LiveBrowserTriggerCaptureTests(unittest.TestCase):
             root = Path(directory)
             document = make_document(root)
             options = RunOptions(Path(document.source_path), root / 'report.json')
-            key = _settings()['E2E_ROPE_SIGNING_KEY']
+            key = _settings()['DATA_CONTROL_SIGNING_KEY']
             env = DirectEnvironment(signing_key=key)
             env.resources.verify_parallel_target(key)
             owner, creator = str(uuid4()), str(uuid4())
@@ -42,7 +42,7 @@ class LiveBrowserTriggerCaptureTests(unittest.TestCase):
                 board = env.state['worker']['board_id']
                 env.resources.execute_setup(f'UPDATE public.user_account SET is_admin=true WHERE id={actor};',
                                             context)
-                headers = {'Cookie': 'e2eRopeOwner=' + env.resources.browser_owner_token(context)}
+                headers = {'Cookie': 'dataControlOwner=' + env.resources.browser_owner_token(context)}
                 app = env.ensure()['app']
                 public = ApplicationAPI('4gaBoards', app['baseUrl'], headers)
                 token = public.request('POST', '/api/access-tokens', {
@@ -56,7 +56,7 @@ class LiveBrowserTriggerCaptureTests(unittest.TestCase):
                     'password': CaseIdentity._password()['password']})['item']
                 target = str(int(user['id']))
                 counts = json.loads(env.query("SELECT jsonb_object_agg(table_name,n)::text FROM "
-                    "(SELECT table_name,count(*) AS n FROM e2e_rope.resources "
+                    "(SELECT table_name,count(*) AS n FROM data_control.resources "
                     f"WHERE run_id='{owner}'::uuid AND creator_run_id='{creator}'::uuid "
                     'AND NOT retired GROUP BY table_name) r;'))
                 self.assertEqual(counts['user_account'], 2)
@@ -66,7 +66,7 @@ class LiveBrowserTriggerCaptureTests(unittest.TestCase):
                 self.assertGreaterEqual(counts['action'], 1)
                 # Simulate an unregistered parent using only this test's newly created user.
                 def retire(value):
-                    env.resources.execute_setup(f"UPDATE e2e_rope.resources SET retired={value} "
+                    env.resources.execute_setup(f"UPDATE data_control.resources SET retired={value} "
                         f"WHERE run_id='{owner}' AND table_name='user_account' AND row_id={target};",
                         context)
                 retire('true')
@@ -91,7 +91,7 @@ class LiveBrowserTriggerCaptureTests(unittest.TestCase):
                                       f"WHERE id={int(created_list['id'])};"), '0')
             for table in counts:
                 self.assertEqual(env.query(f'SELECT count(*)::text FROM public."{table}" t '
-                    'JOIN e2e_rope.resources r ON t.id=r.row_id '
+                    'JOIN data_control.resources r ON t.id=r.row_id '
                     f"WHERE r.run_id='{owner}' AND r.table_name='{table}';"), '0', table)
             with self.assertRaises(IntegrationError) as stale:
                 api.request('POST', f'/api/boards/{board}/lists', {

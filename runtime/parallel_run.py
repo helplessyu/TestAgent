@@ -14,7 +14,7 @@ from runtime.document_run import document_results
 from runtime.case_checkpoint import CaseCheckpoint, start_batch_checkpoint
 from runtime.metrics import timestamp
 from runtime.worker_accounts import load_worker_accounts, verify_worker_accounts
-from tools.data_rope import signing_secret
+from tools.data_control import signing_secret
 from tools.direct_environment import DirectEnvironment
 
 
@@ -130,9 +130,9 @@ def run_parallel(source, options, report):
     resources = environment.resources
     batch_id, batch = str(uuid4()), None
     try:
-        signing_key = _settings().get('E2E_ROPE_SIGNING_KEY')
+        signing_key = _settings().get('DATA_CONTROL_SIGNING_KEY')
         if not signing_key:
-            raise IntegrationNotConfigured('并行运行需要设置 E2E_ROPE_SIGNING_KEY')
+            raise IntegrationNotConfigured('并行运行需要设置 DATA_CONTROL_SIGNING_KEY')
         signing_secret(signing_key)
         state = environment.ensure()
         accounts = load_worker_accounts(options.worker_accounts, state, options.workers)

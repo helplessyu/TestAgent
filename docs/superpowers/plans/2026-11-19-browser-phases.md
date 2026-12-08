@@ -6,7 +6,7 @@
 
 **Architecture:** Keep one BrowserSession per case and rotate the callback bridge between tasks. Launch two fresh OpenCode tasks in sequence: preparation may create prerequisites and record READY/FAIL; execution receives the original case plus verified preparation/target/current URL, performs actions and immediate checks. Each task uses existing BROWSER_MAX_TURNS/BROWSER_TIMEOUT independently. Confirm each task callback bridge stopped before handoff; close the browser once, after completion or failure. Preserve both phase evidence and the existing combined events/report interface.
 
-**Scope:** tools/opencode_browser.py, tests/test_opencode_browser.py; reuse current BrowserConfig and Data Rope lifecycle. No real-model run, recovery, manual rerun, attachment changes, or scheduler changes.
+**Scope:** tools/opencode_browser.py, tests/test_opencode_browser.py; reuse current BrowserConfig and Data Control lifecycle. No real-model run, recovery, manual rerun, attachment changes, or scheduler changes.
 
 - [x] Add failing tests for two tasks, distinct deadlines, stable browser, handoff, phase-gated tools, failure/timeout short-circuit and usage evidence.
 - [x] Implement sequential phases, concise phase prompts and host-verified transition; remove the single-task execution path.

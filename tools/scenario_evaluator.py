@@ -1,18 +1,13 @@
-"""接收单条原始用例，委托模型判断自动执行条件和数据库造数需求。"""
+"""场景评估模块：委托模型判断自动执行条件、造数需求及生成候选计划。"""
 
-from typing import Optional, Protocol
+from typing import Optional
 from exceptions import IntegrationError
 
 from schemas import Assessment, ScenarioCase
 from tools.model_client import ModelClient
 
 
-class ScenarioAssessor(Protocol):
-    def assess(self, case: ScenarioCase) -> Assessment:
-        ...
-
-
-class ScenarioAgent:
+class ScenarioEvaluator:
     def __init__(self, model: Optional[ModelClient] = None):
         self.model = model if model is not None else ModelClient()
 

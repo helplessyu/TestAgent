@@ -9,7 +9,6 @@ from exceptions import IntegrationError
 from schemas import RunContext, ScenarioCase
 from tools.opencode_browser import OpenCodeBrowser
 
-
 class BrowserProgressTests(unittest.TestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()
@@ -28,59 +27,102 @@ class BrowserProgressTests(unittest.TestCase):
     def observe(self, *args):
         return self.a._dispatch('browser_cli', {'args': list(args or ('snapshot', '-c'))})
 
-    def test_single_and_changed_observations_have_no_hint(self):
-        for value in ('first', 'second', 'third'):
-            self.cli.return_value = {'output': value, 'truncated': False}
-            self.assertNotIn('host_hint', self.observe())
+    def test_real_rounds_warn_at_28_and_35_without_counting_tool_calls(self):
+        self.a.budget = replace(self.a.budget, max_turns=40)
+        for _ in range(27): self.a._on_worker_event({'type': 'step_start'})
+        for i in range(4):
+            self.assertNotIn('host_hint', self.observe('get', 'attr', '@' + str(i), 'class'))
+        self.a._on_worker_event({'type': 'step_start'})
+        hint = self.observe('get', 'attr', '@next', 'class')['host_hint']
+        self.assertIn('28', hint)
+        self.assertIn('12', hint)
+        self.assertIn('record_check', hint)
+        self.assertNotIn('host_hint', self.observe('get', 'attr', '@another', 'class'))
+        for _ in range(7): self.a._on_worker_event({'type': 'step_start'})
+        self.assertIn('35', self.observe('get', 'attr', '@last', 'class')['host_hint'])
 
-    def test_repeated_observations_across_ineffective_actions_get_generic_hint(self):
-        self.assertNotIn('host_hint', self.observe())
-        self.observe('click', '@e1')
-        self.assertNotIn('host_hint', self.observe())
-        self.observe('wait', '--text', 'ready')
-        result = self.observe()
-        self.assertIn('host_hint', result)
-        self.assertIn('事实', result['host_hint'])
-        for specific in ('4gaBoards', 'inputError', 'get attr', 'get html'):
-            self.assertNotIn(specific, result['host_hint'])
-        self.assertEqual(result['output'], 'unchanged')
+    def test_changed_selectors_and_ineffective_actions_do_not_hide_probe_streak(self):
+        for i in range(9):
+            self.cli.return_value = {'output': 'different ' + str(i)}
+            self.assertNotIn('host_hint', self.observe('get', ('box', 'attr', 'count', 'html', 'value')[i % 5], '@' + str(i)))
+            self.observe('click', '@button')
+        hint = self.observe('is', 'visible', '@last')['host_hint']
+        self.assertIn('10', hint)
+        self.assertIn('预期', hint)
         self.assertEqual(self.a.checks, {})
-        self.assertNotIn('host_hint', self.observe())
-        self.assertNotIn('host_hint', self.observe())
-        self.assertIn('host_hint', self.observe())
 
-    def test_text_and_network_observations_use_separate_repeat_keys(self):
-        for args in (('get', 'text', '@e1'), ('network', 'requests', '--filter', 'api')):
-            with self.subTest(args=args):
-                self.assertNotIn('host_hint', self.observe(*args))
-                self.assertNotIn('host_hint', self.observe(*args))
-                self.assertIn('host_hint', self.observe(*args))
+    def test_rejected_tools_receive_real_round_budget_hint(self):
+        for _ in range(28): self.a._on_worker_event({'type': 'step_start'})
+        self.cli.side_effect = ValueError('unsupported command')
+        with self.assertRaisesRegex(ValueError, 'record_check'):
+            self.observe('click', '--at', '700,700')
 
-    def test_rejected_identity_change_does_not_reset_observations(self):
-        self.observe()
-        self.observe()
+    def test_failed_evidence_capture_receives_budget_hint_without_recording_a_check(self):
+        for _ in range(28): self.a._on_worker_event({'type': 'step_start'})
+        with patch.object(self.a, '_capture', side_effect=RuntimeError('screenshot unavailable')):
+            with self.assertRaisesRegex(RuntimeError, 'record_check'):
+                self.a._dispatch('record_check', {'expectation_index': 1, 'status': 'PASS', 'observed': 'visible'})
+        self.assertEqual(self.a.checks, {})
+
+    def test_unexpected_tool_error_gets_hint_without_exposing_private_details(self):
+        for _ in range(28): self.a._on_worker_event({'type': 'step_start'})
+        self.cli.side_effect = OSError('private-host-detail')
+        with self.assertRaises(RuntimeError) as caught:
+            self.observe('snapshot')
+        self.assertIn('record_check', str(caught.exception))
+        self.assertNotIn('private-host-detail', str(caught.exception))
+
+    def test_download_timeout_keeps_action_warning_with_round_or_time_hint(self):
+        import time
+        from tools.browser_download import capture_download, download_directory
+        browser = self.tools.browser
+        browser.download_directory = download_directory(self.a.context.evidence_dir)
+        browser.command_timeout, browser.deadline = .01, None
+        self.cli.side_effect = lambda args: capture_download(
+            browser, args[1], self.a.context.evidence_dir, self.a.budget.snapshot_chars)
+        for hint in ('round', 'time'):
+            with self.subTest(hint=hint):
+                self.a._phase_turns = 28 if hint == 'round' else 0
+                self.a._turn_notices.clear()
+                self.a._phase_deadline = time.monotonic() + 1 if hint == 'time' else None
+                browser.command.reset_mock()
+                with self.assertRaises(RuntimeError) as caught:
+                    self.observe('download', '@export')
+                self.assertIn('触发动作已执行', str(caught.exception))
+                self.assertIn('record_check', str(caught.exception))
+                browser.command.assert_called_once_with('click', '@export')
+
+    def test_expired_download_budget_keeps_reason_and_does_not_click_with_hint(self):
+        from tools.browser_download import capture_download, download_directory
+        browser = self.tools.browser
+        browser.download_directory = download_directory(self.a.context.evidence_dir)
+        browser.command_timeout, browser.deadline = 1, 0
+        self.a._phase_turns = 28
+        self.cli.side_effect = lambda args: capture_download(
+            browser, args[1], self.a.context.evidence_dir, self.a.budget.snapshot_chars)
+        with self.assertRaises(RuntimeError) as caught:
+            self.observe('download', '@export')
+        self.assertIn('下载时间预算已耗尽', str(caught.exception))
+        self.assertNotIn('触发动作已执行', str(caught.exception))
+        self.assertIn('record_check', str(caught.exception))
+        browser.command.assert_not_called()
+
+    def test_rejected_session_change_does_not_reset_probe_count(self):
+        for i in range(9): self.observe('get', 'count', '@' + str(i))
         self.tools.set_session.side_effect = ValueError('identity rejected')
         with self.assertRaises(ValueError):
             self.a._dispatch('browser_session', {'mode': 'authenticated', 'user_id': '71'})
-        self.assertIn('host_hint', self.observe())
+        self.assertIn('10', self.observe('get', 'count', '@last')['host_hint'])
 
-    def test_new_snapshot_resets_other_observation_streaks(self):
-        for _ in range(2): self.observe('get', 'text', '@e1')
-        self.cli.return_value = {'output': 'new page', 'truncated': False}
-        self.observe()
-        self.cli.return_value = {'output': 'unchanged', 'truncated': False}
-        self.assertNotIn('host_hint', self.observe('get', 'text', '@e1'))
-
-    def test_switching_identity_and_recording_checks_reset_repeats(self):
-        self.tools.set_session.return_value = {'browser_started': True}
-        for _ in range(2): self.observe()
-        self.a._dispatch('browser_session', {'mode': 'authenticated', 'user_id': '71'})
-        self.assertNotIn('host_hint', self.observe())
-        self.observe()
+    def test_recorded_evidence_resets_probe_count_and_all_checks_stop_budget_hints(self):
+        for i in range(9): self.observe('get', 'html', '@' + str(i))
         with patch.object(self.a, '_capture', return_value=(
                 {'expectation_index': 1, 'status': 'PASS', 'observed': 'visible'}, [])):
             self.a._dispatch('record_check', {'expectation_index': 1, 'status': 'PASS', 'observed': 'visible'})
-        self.assertNotIn('host_hint', self.observe())
+        self.assertNotIn('host_hint', self.observe('get', 'html', '@new'))
+        for _ in range(35): self.a._on_worker_event({'type': 'step_start'})
+        self.a.checks = {1: {}, 2: {}}
+        self.assertNotIn('host_hint', self.observe('get', 'html', '@done'))
 
     def test_time_hint_is_throttled_and_stops_after_all_checks(self):
         self.a._phase_deadline = 100.0
@@ -101,17 +143,22 @@ class BrowserProgressTests(unittest.TestCase):
         self.assertIn('record_preparation', hint)
         self.assertNotIn('record_check', hint)
 
-    def test_each_phase_resets_previous_observations(self):
-        for _ in range(3): self.observe()
+    def test_each_phase_resets_progress(self):
+        for i in range(10): self.observe('get', 'html', '@' + str(i))
+        for _ in range(28): self.a._on_worker_event({'type': 'step_start'})
         self.a.directory = Path(self.tmp.name)
-        self.a.provenance, self.a.events = {}, []
+        self.a.provenance = {'core_guide_sha256': 'previous-core', 'model_guide_sha256': 'previous-model'}
+        self.a.events = []
+        self.a.preparation = None
         self.a.tools.browser = SimpleNamespace()
         def run(prompt, directory):
             self.assertNotIn('host_hint', self.observe())
+            self.assertNotIn('core_guide_sha256', self.a.provenance)
+            self.assertNotIn('model_guide_sha256', self.a.provenance)
             raise IntegrationError('OpenCode', 'TIMEOUT_OR_CANCELLED')
         bridge = Mock()
         bridge.close.return_value = True
         with patch('tools.opencode_browser.OpenCodeToolBridge', return_value=bridge), \
                 patch.object(self.a, '_run', side_effect=run):
             with self.assertRaisesRegex(IntegrationError, 'TIMEOUT_OR_CANCELLED'):
-                self.a._run_phase('execution', 'test')
+                self.a._run_phase('preparation', 'test')

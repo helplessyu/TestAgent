@@ -4,10 +4,10 @@ from pathlib import Path
 import unittest
 
 
-HOOK = Path(__file__).resolve().parents[1] / 'tools/4gaboards_rope_hook/index.js'
+HOOK = Path(__file__).resolve().parents[1] / 'tools/4gaboards_data_control_hook/index.js'
 
 
-class RopeHookTests(unittest.TestCase):
+class DataControlHookTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Node.js is required')
     def test_query_result_callbacks_keep_request_context_on_reused_connection(self):
         script = r'''
@@ -31,10 +31,10 @@ for(const fail of [false,true]) {
   function load(name){if(name==='node:module')return {createRequire:()=>()=>({Pool})};return require(name);}
   load.resolve=()=> 'fake-adapter';const box={exports:{}};
   vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),{
-    require:load,module:box,process:{env:{E2E_ROPE_SIGNING_KEY:key}},Buffer,
+    require:load,module:box,process:{env:{DATA_CONTROL_SIGNING_KEY:key}},Buffer,
     sails:{log:{warn(){}}}});
   const hook=box.exports({sendNativeQuery:async()=>({rows:[{active:true}]})});hook.initialize();const route=hook.routes.before['/*'].fn;
-  function req(owner){const signature=createHmac('sha256',Buffer.from(key,'hex')).update(`${owner}.${owner}`).digest('hex');return {headers:{cookie:`e2eRopeOwner=${owner}.${owner}.${signature}`}};}
+  function req(owner){const signature=createHmac('sha256',Buffer.from(key,'hex')).update(`${owner}.${owner}`).digest('hex');return {headers:{cookie:`dataControlOwner=${owner}.${owner}.${signature}`}};}
   const response={status(){throw Error('unexpected rejection')}};
   const pool=new Pool();let called=false;
   await route(req(a),response,()=>pool.connect((error,c)=>c.query('SELECT 1',[],function(error,result){
@@ -82,7 +82,7 @@ function load(name) {
 load.resolve = () => 'fake-pg';
 const moduleBox = { exports: {} };
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {
-  require: load, process: { env: { E2E_ROPE_SIGNING_KEY: key } }, module: moduleBox, Buffer,
+  require: load, process: { env: { DATA_CONTROL_SIGNING_KEY: key } }, module: moduleBox, Buffer,
 });
 const hook = moduleBox.exports({sendNativeQuery:async()=>({rows:[{active:true}]})});
 hook.initialize();
@@ -91,7 +91,7 @@ const pool = new Pool();
 const response = { status() { throw new Error('Cookie was unexpectedly rejected'); } };
 function cookie(run, creator) {
   const data = `${run}.${creator}`;
-  return `e2eRopeOwner=${data}.${createHmac('sha256', Buffer.from(key, 'hex')).update(data).digest('hex')}`;
+  return `dataControlOwner=${data}.${createHmac('sha256', Buffer.from(key, 'hex')).update(data).digest('hex')}`;
 }
 await route({ headers: { cookie: cookie(a, childA) } }, response, () => {
   pool.connect(() => pool.connect(() => {}));

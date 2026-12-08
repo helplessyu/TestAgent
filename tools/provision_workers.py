@@ -56,8 +56,8 @@ def provision_workers(environment, output, size=2):
         'base_url': app['baseUrl'].rstrip('/'), 'accounts': []}
     if manifest.get('base_url') != app['baseUrl'].rstrip('/'):
         raise IntegrationNotConfigured('账号文件的应用地址与当前测试环境不同')
-    active = environment.query('SELECT ((SELECT count(*) FROM e2e_rope.runs WHERE closed_at IS NULL) '
-                               '+ (SELECT count(*) FROM e2e_rope.parallel_batch))::text;')
+    active = environment.query('SELECT ((SELECT count(*) FROM data_control.runs WHERE closed_at IS NULL) '
+                               '+ (SELECT count(*) FROM data_control.parallel_batch))::text;')
     if active != '0':
         raise IntegrationNotConfigured('存在尚未结束的测试运行，请先核对清理状态')
     output.parent.mkdir(parents=True, exist_ok=True)

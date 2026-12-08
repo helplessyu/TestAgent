@@ -1,7 +1,7 @@
 """Batch entry: Markdown → one Graph v1 per case → JSON/HTML reports."""
 
 import sys
-from agents.scenario_agent import ScenarioAgent
+from tools.scenario_evaluator import ScenarioEvaluator
 from cli import parse_options
 from exceptions import IntegrationError, IntegrationNotConfigured
 from parsers.scenario_source import ScenarioSource
@@ -42,7 +42,7 @@ def run(options) -> int:
             print(scenarios.input_errors[0]['error'], file=sys.stderr)
             return 1
         try:
-            plan = ScenarioAgent().build_scenario_plan(document)
+            plan = ScenarioEvaluator().build_scenario_plan(document)
             write_json(plan, options.output)
         except (IntegrationError, IntegrationNotConfigured, OSError, ValueError) as error:
             print('场景计划生成失败。' + str(error), file=sys.stderr)

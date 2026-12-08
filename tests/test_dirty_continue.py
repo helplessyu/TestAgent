@@ -117,15 +117,15 @@ class DirtyContinueTests(TestCase):
         from schemas import RunContext
         env=DirectEnvironment()
         env.resources.lease_run='11111111-1111-4111-8111-111111111111'
-        env.resources.rope=Mock(record={'scope':'exclusive_local_database_inserts'})
+        env.resources.data_control=Mock(record={'scope':'exclusive_local_database_inserts'})
         context=RunContext(env.resources.lease_run,'probe',Path('.'))
         with self.assertRaisesRegex(Exception,'签名'):
             env.resources.quarantine(context,'dirty',worker_stopped=False)
-        env.resources.rope.quarantine.assert_not_called()
+        env.resources.data_control.quarantine.assert_not_called()
 
 
 
-@skipUnless(os.environ.get('E2E_DIRTY_CONTINUE_INTEGRATION')=='1','Opt-in local Data Rope lifecycle, models forbidden')
+@skipUnless(os.environ.get('E2E_DIRTY_CONTINUE_INTEGRATION')=='1','Opt-in local Data Control lifecycle, models forbidden')
 class LiveDirtyContinueTests(TestCase):
     def test_quarantined_data_stays_dirty_while_new_owner_runs_and_batch_unlocks(self):
         from uuid import uuid4
@@ -138,7 +138,7 @@ class LiveDirtyContinueTests(TestCase):
         batch,old_owner,new_owner=[str(uuid4()) for _ in range(3)]
         directory=Path(gettempdir()).resolve()/('dirty-continue-'+batch)
         directory.mkdir()
-        env=DirectEnvironment(batch_id=batch,signing_key=_settings()['E2E_ROPE_SIGNING_KEY'])
+        env=DirectEnvironment(batch_id=batch,signing_key=_settings()['DATA_CONTROL_SIGNING_KEY'])
         root=RunContext(old_owner,'dirty-probe',directory/'old');root.evidence_dir.mkdir()
         old=DocumentSandbox(env,root)
         new=None
@@ -151,7 +151,7 @@ class LiveDirtyContinueTests(TestCase):
                 first.evidence_dir.mkdir()
                 old.open_case(first)
                 old.quarantine('injected cleanup failure')
-                saved=json.loads(env.query(f"SELECT result::text FROM e2e_rope.runs WHERE id='{old_owner}'::uuid;"))
+                saved=json.loads(env.query(f"SELECT result::text FROM data_control.runs WHERE id='{old_owner}'::uuid;"))
                 self.assertEqual(saved['status'],'DIRTY')
                 self.assertGreater(saved['retained_resources'],0)
                 fresh=env.fresh()
@@ -164,7 +164,7 @@ class LiveDirtyContinueTests(TestCase):
                 self.assertEqual({r['id'] for r in refs},{target['user_id']})
                 with self.assertRaises(IntegrationError):
                     env.resources.execute_setup("INSERT INTO public.project (name) VALUES ('late old worker');",first)
-                self.assertEqual(json.loads(env.query(f"SELECT result::text FROM e2e_rope.runs WHERE id='{old_owner}'::uuid;"))['status'],'DIRTY')
+                self.assertEqual(json.loads(env.query(f"SELECT result::text FROM data_control.runs WHERE id='{old_owner}'::uuid;"))['status'],'DIRTY')
                 new.close();new=None
                 env.resources.release_batch(batch,dirty=True)
                 self.assertFalse(env.resources.lock.exists())
@@ -175,5 +175,5 @@ class LiveDirtyContinueTests(TestCase):
                 if new is not None:new.close()
                 if env.resources.lock.exists():env.resources.release_batch(batch,dirty=True)
                 # This fixture removes its own generated rows; it does not alter the recorded DIRTY result.
-                env.query(f"SELECT e2e_rope.cleanup_resources('{old_owner}'::uuid,NULL::uuid)::text;")
+                env.query(f"SELECT data_control.cleanup_resources('{old_owner}'::uuid,NULL::uuid)::text;")
         print('Dirty continuation evidence: '+str(directory))

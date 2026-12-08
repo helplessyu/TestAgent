@@ -10,7 +10,7 @@ from exceptions import DataPlanRejected, IntegrationError, PlanningOutputError
 from schemas import PreparedData, RunContext
 from tools.direct_data import DirectDataAgent
 from tools.direct_environment import DirectEnvironment
-from tools.sql_policy import rope_teardown_sql
+from tools.sql_policy import data_control_teardown_sql
 from contracts.data_plan import sql_literal
 from tests import test_opencode_sql as sql_tests
 
@@ -31,7 +31,7 @@ class PlanningRepairTests(unittest.TestCase):
         self.generator.prepare.return_value = PreparedData('candidate')
         self.plan = {'status': 'GENERATED', 'reason': 'candidate', 'inspectedTables': ['card'],
                      'setupSql': "INSERT INTO public.card (id,name) VALUES (1,'test');",
-                     'teardownSql': rope_teardown_sql(RUN), 'expectedSetupRows': 1}
+                     'teardownSql': data_control_teardown_sql(RUN), 'expectedSetupRows': 1}
         self.generator.describe.return_value = self.plan
         self.agent = DirectDataAgent(self.env, self.generator)
 
@@ -94,7 +94,7 @@ class PlanningRepairTests(unittest.TestCase):
         self.env.resources.dry_run_setup.assert_not_called()
 
     def test_preflight_infrastructure_error_is_not_retried(self):
-        self.env.resources.dry_run_setup.side_effect = IntegrationError('Data Rope', 'DRY_RUN_DATABASE_ERROR')
+        self.env.resources.dry_run_setup.side_effect = IntegrationError('Data Control', 'DRY_RUN_DATABASE_ERROR')
         with self.assertRaisesRegex(IntegrationError, 'DRY_RUN_DATABASE_ERROR'):
             self.agent.prepare('case', self.context)
         self.assertEqual(self.generator.prepare.call_count, 1)
@@ -153,7 +153,7 @@ class DryRunAdapterTests(unittest.TestCase):
     def test_preflight_uses_registration_and_scoped_single_select(self):
         self.assertEqual(self.query_result(self.result)['registered_rows'], 1)
         sql = self.env.query.call_args.args[0]
-        for value in ('SELECT e2e_rope.dry_run_setup(', OWNER, RUN, 'INSERT INTO public.card'):
+        for value in ('SELECT data_control.dry_run_setup(', OWNER, RUN, 'INSERT INTO public.card'):
             self.assertIn(value, sql)
 
     def test_repairable_database_diagnostics_drop_raw_messages(self):
@@ -223,7 +223,7 @@ class PostgreSQLPreflightTests(unittest.TestCase):
         actual = json.loads(self.env.query(
             f"SELECT json_build_object('users',(SELECT count(*) FROM public.user_account WHERE id={self.trial}),"
             f"'prefs',(SELECT count(*) FROM public.user_prefs WHERE id={self.trial}),"
-            "'registrations',(SELECT count(*) FROM e2e_rope.resources WHERE run_id="
+            "'registrations',(SELECT count(*) FROM data_control.resources WHERE run_id="
             + sql_literal(self.context.run_id) + '::uuid));'))
         self.assertEqual(actual, {'users': 0, 'prefs': 0, 'registrations': 1})
 
@@ -246,7 +246,7 @@ class PostgreSQLPreflightTests(unittest.TestCase):
         generator = Mock()
         generator.prepare.return_value = PreparedData('live-repair')
         base = {'status': 'GENERATED', 'reason': 'test', 'inspectedTables': ['user_account', 'user_prefs'],
-                'expectedSetupRows': 2, 'teardownSql': rope_teardown_sql(self.context.run_id)}
+                'expectedSetupRows': 2, 'teardownSql': data_control_teardown_sql(self.context.run_id)}
         generator.describe.side_effect = [dict(base, setupSql=bad_candidates[0][0]), dict(base, setupSql=good)]
         agent = DirectDataAgent(self.env, generator)
         prepared = agent.prepare('Prepare own disposable records', self.context)
@@ -256,14 +256,14 @@ class PostgreSQLPreflightTests(unittest.TestCase):
 
     def test_deferred_constraints_are_checked_and_management_fixture_is_rolled_back(self):
         table = 'preflight_' + uuid4().hex
-        sql = (f'CREATE TABLE e2e_rope.{table} (id bigint UNIQUE DEFERRABLE INITIALLY DEFERRED);'
-               f'INSERT INTO e2e_rope.{table} VALUES (1),(1);')
-        result = json.loads(self.env.query("SELECT e2e_rope.dry_run_setup('%s'::uuid,'%s'::uuid,%s)::text;"
+        sql = (f'CREATE TABLE data_control.{table} (id bigint UNIQUE DEFERRABLE INITIALLY DEFERRED);'
+               f'INSERT INTO data_control.{table} VALUES (1),(1);')
+        result = json.loads(self.env.query("SELECT data_control.dry_run_setup('%s'::uuid,'%s'::uuid,%s)::text;"
             % (self.context.run_id, self.context.run_id, sql_literal(sql))))
         self.assertFalse(result['ok'])
         self.assertEqual(result['sqlstate'], '23505')
         self.assertTrue(result['rolled_back'])
-        self.assertEqual(self.env.query("SELECT (to_regclass('e2e_rope.%s') IS NULL)::text;" % table), 'true')
+        self.assertEqual(self.env.query("SELECT (to_regclass('data_control.%s') IS NULL)::text;" % table), 'true')
 
     def test_cleanup_lock_survives_the_preflight_subtransaction_rollback(self):
         run = sql_literal(self.context.run_id)
@@ -271,7 +271,7 @@ class PostgreSQLPreflightTests(unittest.TestCase):
             "SELECT json_build_object('result',probe.result,'lock_held',EXISTS ("
             "SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory' "
             "AND objid=514326901 AND mode='ShareLock' AND granted AND probe.result->>'ok'='true')) "
-            'FROM (WITH probe AS MATERIALIZED (SELECT e2e_rope.dry_run_setup('
+            'FROM (WITH probe AS MATERIALIZED (SELECT data_control.dry_run_setup('
             + run + '::uuid,' + run + "::uuid,'SELECT 1;') AS result) SELECT result FROM probe) probe;"))
         self.assertTrue(result['result']['ok'])
         self.assertTrue(result['lock_held'])

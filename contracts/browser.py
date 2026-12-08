@@ -51,9 +51,12 @@ def evidence_paths(values, directory):
         candidate = (candidate if candidate.is_absolute() else root / candidate).resolve()
         if not candidate.is_relative_to(root) or not candidate.is_file():
             continue
-        if candidate.suffix.lower() not in {'.png', '.json', '.txt', '.webm', '.zip'}:
+        download = (candidate.parent == root / 'downloads'
+                    and candidate.suffix.lower() in {'.csv', '.json', '.txt', '.zip', '.tgz', '.gz'})
+        upload = candidate.parent.parent == root / 'uploads'
+        if candidate.suffix.lower() not in {'.png', '.json', '.txt', '.webm', '.zip'} and not (download or upload):
             continue
-        if candidate.stat().st_size:
+        if candidate.stat().st_size or download or upload:
             accepted.append(str(candidate))
     return accepted
 

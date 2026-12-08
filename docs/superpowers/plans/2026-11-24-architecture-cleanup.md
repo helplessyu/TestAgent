@@ -4,7 +4,7 @@
 
 **Goal:** Remove retired browser and shared-fixture implementations, decouple active runtime services, and report exact line changes against the start of this cleanup.
 
-**Architecture:** Keep per-case sandboxes, Data Rope, parallel execution, both active browser backends and SQL generators. Document scope manages sandbox ownership; adapters use a shared OpenCode tool protocol. Database connection, ownership queries and business queries have separate responsibilities.
+**Architecture:** Keep per-case sandboxes, Data Control, parallel execution, both active browser backends and SQL generators. Document scope manages sandbox ownership; adapters use a shared OpenCode tool protocol. Database connection, ownership queries and business queries have separate responsibilities.
 
 **Constraints:** Preserve existing uncommitted work. No database DDL or data changes. Remove retired features with their tests, configuration and documentation. Temporary artifacts live in the system temporary directory. Repository SQL is migration SQL only.
 

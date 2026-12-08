@@ -45,7 +45,7 @@ class ProbeBrowser:
             self.identity = CaseIdentity(env, context)
             prepared = self.identity.prepare(user_id)
             app = {**app, 'username': prepared['username'], 'password': self.identity.secret(user_id, 'password')}
-        owner = {'Cookie': 'e2eRopeOwner=' + env.resources.browser_owner_token(context)}
+        owner = {'Cookie': 'dataControlOwner=' + env.resources.browser_owner_token(context)}
         public = ApplicationAPI('4gaBoards', app['baseUrl'], owner, timeout=15)
         phase = 'login'
         try:
@@ -61,14 +61,14 @@ class ProbeBrowser:
             if str(identity['id']) != target['user_id'] or str(board['id']) != target['board_id']:
                 raise RuntimeError('PROBE_ACTOR_OR_BOARD_MISMATCH')
             self.gate.wait(timeout=25)
-            active = int(env.query('SELECT count(*)::text FROM e2e_rope.runs WHERE closed_at IS NULL;'))
+            active = int(env.query('SELECT count(*)::text FROM data_control.runs WHERE closed_at IS NULL;'))
             self.gate.wait(timeout=25)  # Both observe the overlap before either can clean up.
         except Exception as error:
             write_json({'phase': phase, 'error_type': type(error).__name__,
                         'code': getattr(error, 'code', None)}, context.evidence_dir / 'probe-failure.json')
             raise
         finally:
-            # Production closes the browser and lets Rope reclaim its own session rows.
+            # Production closes the browser and lets DataControl reclaim its own session rows.
             # Calling the logout business endpoint here tests a different lifecycle.
             write_json({'run_id': context.run_id, 'case_id': context.case_id,
                         'cleanup_status': 'CLEAN'}, context.evidence_dir / 'browser-cleanup.json')
@@ -92,7 +92,7 @@ def execute_probe(prefix, *, gate, dirty, role=None, **kwargs):
     # Top-level entry is picklable under Windows spawn. Replace only model/UI work.
     with patch('tools.model_client.ModelClient.__init__', side_effect=AssertionError('Model calls forbidden')), \
             patch('tools.opencode_process.OpenCodeProcess._execute', side_effect=AssertionError('OpenCode forbidden')), \
-            patch('runtime.assembly.ScenarioAgent', return_value=ProbeAssessor()), \
+            patch('runtime.assembly.ScenarioEvaluator', return_value=ProbeAssessor()), \
             patch('tools.opencode_browser.OpenCodeBrowser',
                   side_effect=lambda environment, headed=False: ProbeBrowser(environment, gate, dirty, role)):
         return execute_document(prefix, **kwargs)
@@ -101,9 +101,9 @@ def execute_probe(prefix, *, gate, dirty, role=None, **kwargs):
 class ProbeIsolationTests(TestCase):
     def test_worker_replaces_imported_assessor_and_blocks_real_model_construction(self):
         def check(*args, **kwargs):
-            from runtime.assembly import ScenarioAgent
+            from runtime.assembly import ScenarioEvaluator
             from tools.model_client import ModelClient
-            self.assertIsInstance(ScenarioAgent(), ProbeAssessor)
+            self.assertIsInstance(ScenarioEvaluator(), ProbeAssessor)
             with self.assertRaisesRegex(AssertionError, 'forbidden'):
                 ModelClient()
         with patch(__name__ + '.execute_document', side_effect=check) as execute:
@@ -112,7 +112,7 @@ class ProbeIsolationTests(TestCase):
 
 
 @skipUnless(os.environ.get('E2E_PARALLEL_INTEGRATION') == '1',
-            'Requires local app, Chat2DB, two provisioned accounts and Data Rope; no models')
+            'Requires local app, Chat2DB, two provisioned accounts and Data Control; no models')
 class LiveParallelTests(TestCase):
     def run_probe(self, dirty, role=None):
         directory = Path(gettempdir()).resolve() / ('parallel-smoke-' + str(uuid4()))
@@ -127,7 +127,7 @@ class LiveParallelTests(TestCase):
                              debug=False)
         report = RunReport(ScenarioSource(source_dir), mode='SMOKE')
         env = DirectEnvironment()
-        baseline = env.query('SELECT count(*)::text FROM e2e_rope.runs WHERE closed_at IS NULL;')
+        baseline = env.query('SELECT count(*)::text FROM data_control.runs WHERE closed_at IS NULL;')
         self.assertEqual(baseline, '0', 'Do not run this check alongside another test batch')
         try:
             with multiprocessing.get_context('spawn').Manager() as manager:
@@ -159,7 +159,7 @@ class LiveParallelTests(TestCase):
                 self.assertFalse(env.resources.lock.exists())
                 self.assertEqual(batch['not_started'], [])
                 self.assertTrue(all(row['cleanup_status'] == 'DIRTY' for row in records))
-                self.assertEqual(env.query('SELECT count(*)::text FROM e2e_rope.runs WHERE closed_at IS NULL;'), '0')
+                self.assertEqual(env.query('SELECT count(*)::text FROM data_control.runs WHERE closed_at IS NULL;'), '0')
             else:
                 self.assertEqual(batch['status'], 'CLEAN')
                 self.assertFalse(report.halted)
@@ -178,14 +178,14 @@ class LiveParallelTests(TestCase):
                     # Fixture teardown only: keep DIRTY results and remove this probe's generated rows.
                     for path in directory.rglob('scenario-data.json'):
                         record = json.loads(path.read_text(encoding='utf-8'))
-                        env.query("SELECT e2e_rope.cleanup_resources('%s'::uuid,NULL::uuid)::text;" % record['run_id'])
-        self.assertEqual(env.query('SELECT count(*)::text FROM e2e_rope.runs WHERE closed_at IS NULL;'), '0')
+                        env.query("SELECT data_control.cleanup_resources('%s'::uuid,NULL::uuid)::text;" % record['run_id'])
+        self.assertEqual(env.query('SELECT count(*)::text FROM data_control.runs WHERE closed_at IS NULL;'), '0')
         self.assertFalse(env.resources.lock.exists())
-        self.assertEqual(env.query("SELECT count(*)::text FROM e2e_rope.parallel_batch;"), '0')
+        self.assertEqual(env.query("SELECT count(*)::text FROM data_control.parallel_batch;"), '0')
         for path in directory.rglob('scenario-data.json'):
             record = json.loads(path.read_text(encoding='utf-8'))
             self.assertEqual(env.stats(record['run_id'])['ownedRows'], 0)
-            self.assertEqual(env.query("SELECT count(*)::text FROM e2e_rope.resources "
+            self.assertEqual(env.query("SELECT count(*)::text FROM data_control.resources "
                                        f"WHERE run_id='{record['run_id']}'::uuid AND NOT retired;"), '0')
         print('Parallel probe evidence: ' + str(directory), flush=True)
 

@@ -22,7 +22,7 @@ class SQLBackendTests(unittest.TestCase):
 
     def test_pipeline_always_uses_opencode(self):
         env, generator = Mock(), Mock()
-        with patch('runtime.assembly.ScenarioAgent'), \
+        with patch('runtime.assembly.ScenarioEvaluator'), \
                 patch('tools.opencode_sql.OpenCodeSQLGenerator', return_value=generator) as create, \
                 patch('tools.opencode_browser.OpenCodeBrowser'):
             pipeline = build_pipeline(SimpleNamespace(runtime=None, debug=False), environment=env)

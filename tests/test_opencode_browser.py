@@ -40,12 +40,12 @@ class NativeBrowserTests(unittest.TestCase):
 
     def run_native(self,callback,loaded=True,answer=None,preparation=None):
         def run(prompt,directory):
-            self.adapter._dispatch('browser_cli',{'args':['skills','get','core']})
             if self.adapter.phase == 'preparation':
+                self.adapter._dispatch('browser_cli',{'args':['skills','get','core']})
                 (preparation or self.ready)()
             else:
                 callback()
-            return events(directory,loaded,answer)
+            return events(directory,loaded and self.adapter.phase == 'preparation',answer)
         with patch.object(self.adapter,'_run',side_effect=run):
             return self.adapter.execute(self.case,self.context,test_data={'resources':{'name':'public'}})
 
@@ -68,6 +68,43 @@ class NativeBrowserTests(unittest.TestCase):
         self.assertEqual([item['stage'] for item in index['screenshots']],['preparation','verification','verification'])
         self.assertTrue(self.adapter.stop(self.context))
 
+    def test_degraded_observation_metadata_reaches_preparation_and_check_receipts(self):
+        observe = self.tools.observe
+        metadata = {'snapshot_unavailable': True, 'observation_method': 'screenshot_and_page_metadata',
+                    'snapshot_error': {'code': 'BROWSER_COMMAND_FAILED', 'cause': 'snapshot; exit_code=1'},
+                    'fallback_text': 'Current board title and toolbar', 'fallback_truncated': False}
+        def prepare():
+            receipt = self.ready()
+            self.assertTrue(receipt['snapshot_unavailable'])
+        def work():
+            for index in (1, 2):
+                receipt = self.check(index)
+                self.assertTrue(receipt['snapshot_unavailable'])
+                self.assertEqual(receipt['fallback_text'], metadata['fallback_text'])
+        with patch.object(self.tools, 'observe', side_effect=lambda: {**observe(), **metadata}):
+            result = self.run_native(work, preparation=prepare)
+        self.assertEqual(result.status, 'PASS')
+
+    def test_preparation_fail_can_be_recorded_with_degraded_evidence(self):
+        observe = self.tools.observe
+        def prepare():
+            self.tools.ensure_browser()
+            receipt = self.adapter._dispatch('record_preparation', {'status': 'FAIL', 'observed': 'Required control missing'})
+            self.assertEqual(receipt['status'], 'FAIL')
+            self.assertTrue(receipt['snapshot_unavailable'])
+        with patch.object(self.tools, 'observe', side_effect=lambda: {
+                **observe(), 'snapshot_unavailable': True, 'fallback_text': 'Page title'}):
+            result = self.run_native(lambda: self.fail('Failed preparation must not execute'), preparation=prepare)
+        self.assertEqual(result.status, 'FAIL')
+
+    def test_degraded_evidence_still_rejects_external_page_ownership(self):
+        observe = self.tools.observe
+        with patch.object(self.tools, 'observe', side_effect=lambda: {
+                **observe(), 'url': 'https://external.invalid/boards/15', 'snapshot_unavailable': True}):
+            result = self.run_native(lambda: self.fail('External page must not execute'))
+        self.assertEqual(result.status, 'FAIL')
+        self.assertIn('归属', result.observation)
+
     def test_owned_identity_can_change_after_ready(self):
         self.tools.set_session = Mock(return_value={'browser_started': True})
         def work():
@@ -75,6 +112,171 @@ class NativeBrowserTests(unittest.TestCase):
             self.check(1);self.check(2)
         self.assertEqual(self.run_native(work).status, 'PASS')
         self.tools.set_session.assert_called_once()
+
+    def test_execution_injects_preparation_guide_without_reloading_tools(self):
+        prompts = {}
+        def run(prompt, directory):
+            prompts[self.adapter.phase] = prompt
+            if self.adapter.phase == 'preparation':
+                self.adapter._dispatch('browser_cli', {'args': ['skills', 'get', 'core']})
+                self.ready()
+            else:
+                self.check(1); self.check(2)
+            return events(directory, loaded=self.adapter.phase == 'preparation')
+        with patch.object(self.adapter, '_run', side_effect=run):
+            result = self.adapter.execute(self.case, self.context)
+        self.assertEqual(result.status, 'PASS')
+        guide = json.loads((self.adapter.directory / 'core-guide.json').read_text(encoding='utf-8'))
+        self.assertIn(guide['model_output'], prompts['execution'])
+        self.assertNotIn('请通过原生 skill 工具加载', prompts['execution'])
+        self.assertIn('请通过原生 skill 工具加载', prompts['preparation'])
+        self.assertIn('不要为了预查 DOM/样式/网络细节', prompts['preparation'])
+        provenance = json.loads((self.adapter.directory / 'execution/guide-provenance.json').read_text(encoding='utf-8'))
+        self.assertEqual(provenance['source_phase'], 'preparation')
+        self.assertEqual(provenance['run_id'], self.context.run_id)
+        self.assertEqual(provenance['case_id'], self.case.case_id)
+        self.assertEqual(provenance['model_guide_sha256'], guide['model_sha256'])
+
+    def test_sandbox_worker_prompt_declares_default_roles_only_for_sandbox(self):
+        original_start = self.tools.start
+        for sandbox_flag in (True, False):
+            with self.subTest(sandbox=sandbox_flag), TemporaryDirectory() as tmp:
+                self.context = replace(self.context, evidence_dir=Path(tmp))
+                def start_with_worker(*args, flag=sandbox_flag):
+                    original_start(*args)
+                    self.tools.browser.state = {'app': {'baseUrl': 'http://127.0.0.1:1337', 'username': 'e2ec1234567890'},
+                        'worker': {'user_id': '1', 'project_id': '2', 'board_id': '3', 'sandbox': flag}}
+                prompts = {}
+                def run(prompt, directory):
+                    prompts[self.adapter.phase] = prompt
+                    if self.adapter.phase == 'preparation':
+                        self.adapter._dispatch('browser_cli', {'args': ['skills', 'get', 'core']})
+                        self.ready()
+                    else:
+                        self.check(1); self.check(2)
+                    return events(directory, loaded=self.adapter.phase == 'preparation')
+                with patch.object(self.tools, 'start', side_effect=start_with_worker), \
+                        patch.object(self.adapter, '_run', side_effect=run):
+                    self.assertEqual(self.adapter.execute(self.case, self.context).status, 'PASS')
+                for token in ('is_admin=false', 'project_manager', 'editor'):
+                    if sandbox_flag:
+                        self.assertIn(token, prompts['preparation'])
+                    else:
+                        self.assertNotIn(token, prompts['preparation'])
+
+    def test_agent_instructions_use_phase_specific_loading_and_keep_budget(self):
+        self.adapter.bridge = SimpleNamespace(url='http://127.0.0.1', token='test-token')
+        for phase in ('preparation', 'execution'):
+            with self.subTest(phase=phase):
+                self.adapter.phase = phase
+                with patch.object(self.adapter, '_execute', return_value=('', '', 0)) as execute:
+                    self.adapter._run('task', self.directory)
+                agent = execute.call_args.args[3]['agent'][self.adapter.agent_name]
+                self.assertEqual(agent['steps'], self.adapter.budget.max_turns)
+                if phase == 'preparation':
+                    self.assertIn('Load the existing agent-browser skill', agent['prompt'])
+                else:
+                    self.assertIn('do not reload', agent['prompt'])
+                    self.assertNotIn('Load the existing agent-browser skill', agent['prompt'])
+
+    def test_preparation_tool_round_completes_without_final_text(self):
+        def run(prompt, directory):
+            if self.adapter.phase == 'preparation':
+                self.adapter._dispatch('browser_cli', {'args': ['skills', 'get', 'core']})
+                self.ready()
+                stdout, _, _ = events(directory)
+                records = [json.loads(line) for line in stdout.splitlines()]
+                records = records[:2] + [{**records[1], 'part': {'messageID': 'message-1',
+                    'tool': 'record_preparation', 'state': {'status': 'completed'}}},
+                    {**records[-1], 'part': {**records[-1]['part'], 'reason': 'tool-calls'}}]
+                for record in records:
+                    self.adapter._on_worker_event(record)
+                self.assertTrue(self.adapter._worker_complete_event.is_set())
+                # Retain a raced next-round event in the raw log without requiring its completion.
+                records.append({**records[0], 'part': {'messageID': 'late-message'}})
+                return '\n'.join(json.dumps(record) for record in records) + '\n{"type":', '', 0
+            self.assertFalse(self.adapter._worker_complete_event.is_set())
+            self.check(1); self.check(2)
+            return events(directory, loaded=False)
+        with patch.object(self.adapter, '_run', side_effect=run):
+            self.assertEqual(self.adapter.execute(self.case, self.context).status, 'PASS')
+        saved = json.loads((self.adapter.directory / 'preparation/execution.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['completion'], 'record_preparation')
+        self.assertTrue(saved['discarded_partial_tail'])
+
+    def test_preparation_completion_requires_host_evidence_and_matching_finished_round(self):
+        self.adapter.phase = 'preparation'
+        event = {'type': 'tool_use', 'sessionID': 'session', 'part': {
+            'messageID': 'record', 'tool': 'record_preparation', 'state': {'status': 'completed'}}}
+        finish = {'type': 'step_finish', 'sessionID': 'session', 'part': {
+            'messageID': 'record', 'reason': 'tool-calls'}}
+        self.adapter.preparation = None
+        self.adapter._on_worker_event(event); self.adapter._on_worker_event(finish)
+        self.assertFalse(self.adapter._worker_complete_event.is_set())
+        self.adapter.preparation = {'status': 'READY'}
+        failed = {**event, 'part': {**event['part'], 'state': {'status': 'error'}}}
+        self.adapter._on_worker_event(failed); self.adapter._on_worker_event(finish)
+        self.assertFalse(self.adapter._worker_complete_event.is_set())
+        self.adapter._on_worker_event(event)
+        self.assertFalse(self.adapter._worker_complete_event.is_set())
+        self.adapter._on_worker_event({**finish, 'part': {**finish['part'], 'messageID': 'other'}})
+        self.assertFalse(self.adapter._worker_complete_event.is_set())
+        self.adapter._on_worker_event(finish)
+        self.assertTrue(self.adapter._worker_complete_event.is_set())
+
+    def test_incomplete_preparation_without_terminal_tool_round_is_still_rejected(self):
+        def run(prompt, directory):
+            self.adapter._dispatch('browser_cli', {'args': ['skills', 'get', 'core']})
+            self.ready()
+            stdout, _, _ = events(directory)
+            records = [json.loads(line) for line in stdout.splitlines()]
+            records[-1]['part']['reason'] = 'tool-calls'
+            return '\n'.join(json.dumps(record) for record in records), '', 0
+        with patch.object(self.adapter, '_run', side_effect=run):
+            with self.assertRaisesRegex(IntegrationError, 'INCOMPLETE_BROWSER_OUTPUT'):
+                self.adapter.execute(self.case, self.context)
+
+    def test_execution_rejects_changed_or_foreign_preparation_guide(self):
+        for mutation in ('core', 'model', 'source_skill', 'copied_skill', 'summary', 'run', 'case', 'missing'):
+            with self.subTest(mutation=mutation), TemporaryDirectory() as tmp:
+                self.context = replace(self.context, evidence_dir=Path(tmp))
+                def run(prompt, directory):
+                    self.assertEqual(self.adapter.phase, 'preparation', 'invalid handoff must not start execution')
+                    self.adapter._dispatch('browser_cli', {'args': ['skills', 'get', 'core']})
+                    self.ready()
+                    return events(directory)
+                original = self.adapter._run_phase
+                def phase(name, prompt):
+                    if name == 'execution':
+                        if mutation in {'core', 'model'}:
+                            path = self.adapter.directory / 'core-guide.json'
+                            value = json.loads(path.read_text(encoding='utf-8'))
+                            value['output' if mutation == 'core' else 'model_output'] += 'changed'
+                            path.write_text(json.dumps(value), encoding='utf-8')
+                        elif mutation == 'copied_skill':
+                            (self.adapter.skill_dir / 'SKILL.md').write_text('changed', encoding='utf-8')
+                        elif mutation == 'run':
+                            self.adapter.context = replace(self.context, run_id='22222222-2222-4222-8222-222222222222')
+                        elif mutation == 'case':
+                            self.adapter.context = replace(self.context, case_id='case#2')
+                        elif mutation == 'missing':
+                            self.adapter._prepared_guide = None
+                        else:
+                            target = (Path(self.adapter.provenance['source']) if mutation == 'source_skill' else
+                                      Path(__file__).resolve().parents[1] / 'tools/opencode_browser/core_guide.txt')
+                            method = 'read_bytes' if mutation == 'source_skill' else 'read_text'
+                            read = getattr(Path, method)
+                            def changed(path, *args, **kwargs):
+                                if path == target:
+                                    return b'changed' if method == 'read_bytes' else 'changed'
+                                return read(path, *args, **kwargs)
+                            with patch.object(Path, method, changed):
+                                return original(name, prompt)
+                    return original(name, prompt)
+                with patch.object(self.adapter, '_run', side_effect=run), \
+                        patch.object(self.adapter, '_run_phase', side_effect=phase):
+                    with self.assertRaisesRegex(IntegrationError, 'GUIDE_NOT_VERIFIED'):
+                        self.adapter.execute(self.case, self.context)
 
     def run_on_page(self, url, *, work=None, account=False):
         observe = self.tools.observe
@@ -304,7 +506,7 @@ class NativeBrowserTests(unittest.TestCase):
             self.assertEqual(self.tools.browser.calls[-2:],[('snapshot','-i'),('click','@e3')])
             for args in [['--session','someone-else','close'],['open','http://127.0.0.1:10825'],
                          ['screenshot','C:/outside.png'],['auth','list'],['eval','fetch("/secret")'],
-                         ['download','/file'],['close'],['snapshot','--session','other']]:
+                         ['download','@export','C:/outside.csv'],['close'],['snapshot','--session','other']]:
                 with self.subTest(args=args),self.assertRaises(ValueError):
                     self.adapter._dispatch('browser_cli',{'args':args})
             self.ready();self.check(1);self.check(2)
@@ -378,6 +580,68 @@ class NativeBrowserTests(unittest.TestCase):
             self.assertEqual(image.read_bytes(),before)
             self.check(2)
         self.assertEqual(self.run_native(work).status,'PASS')
+
+    def test_upload_original_and_manifest_are_linked_to_checks(self):
+        refs = []
+        def work():
+            value = self.adapter._dispatch('browser_cli', {'args': [
+                'upload', 'input[type=file]', json.dumps({'filename': 'empty.json', 'builtin': 'empty'})]})
+            refs.extend([value['file_ref'], value['evidence_ref']])
+            self.check(1); self.check(2)
+        result = self.run_native(work)
+        self.assertEqual(result.status, 'PASS')
+        for check in result.checks:
+            self.assertTrue(set(refs) <= set(check['evidence_refs']))
+
+    def test_download_original_and_manifest_are_linked_to_checks(self):
+        refs = []
+        def work():
+            from tools.browser_download import download_directory
+            browser = self.tools.browser
+            browser.download_directory = download_directory(self.context.evidence_dir)
+            browser.command_timeout, browser.deadline = 1, None
+            original = browser.command
+            def command(*args):
+                if args == ('click', '@export'):
+                    (browser.download_directory / 'export.csv').write_text('title\ncard\n', encoding='utf-8')
+                    return 'Done'
+                return original(*args)
+            browser.command = command
+            value = self.adapter._dispatch('browser_cli', {'args': ['download', '@export']})
+            refs.extend([value['file_ref'], value['evidence_ref']])
+            self.check(1); self.check(2)
+        result = self.run_native(work)
+        self.assertEqual(result.status, 'PASS')
+        for check in result.checks:
+            self.assertTrue(set(refs) <= set(check['evidence_refs']))
+
+    def test_downloaded_png_is_not_indexed_as_a_page_screenshot(self):
+        downloaded = []
+        def work():
+            from tools.browser_download import download_directory
+            browser = self.tools.browser
+            browser.download_directory = download_directory(self.context.evidence_dir)
+            browser.command_timeout, browser.deadline = 1, None
+            original = browser.command
+            def command(*args):
+                if args == ('click', '@export'):
+                    (browser.download_directory / 'artifact.png').write_bytes(b'file evidence')
+                    return 'Done'
+                return original(*args)
+            browser.command = command
+            value = self.adapter._dispatch('browser_cli', {'args': ['download', '@export']})
+            downloaded.append(value['file_ref'])
+            self.check(1); self.check(2)
+        self.assertEqual(self.run_native(work).status, 'PASS')
+        index = json.loads((self.directory / 'screenshot-index.json').read_text(encoding='utf-8'))
+        self.assertNotIn(downloaded[0], [item['path'] for item in index['screenshots']])
+
+    def test_empty_download_is_valid_file_evidence_only_in_download_directory(self):
+        from contracts.browser import evidence_paths
+        downloads = self.directory / 'downloads'; downloads.mkdir()
+        empty = downloads / 'empty.csv'; empty.write_bytes(b'')
+        outside = self.directory / 'unrelated.csv'; outside.write_bytes(b'')
+        self.assertEqual(evidence_paths([str(empty), str(outside)], self.directory), [str(empty.resolve())])
 
 
 class MemoryTools:

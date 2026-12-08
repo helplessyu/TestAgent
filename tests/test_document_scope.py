@@ -7,7 +7,7 @@ from runtime.state_store import JsonRunStore
 from schemas import PreparedData, RunContext
 from tools.direct_data import DirectDataAgent
 from tools.direct_environment import DirectEnvironment
-from tools.sql_policy import rope_teardown_sql, validate_data_plan
+from tools.sql_policy import data_control_teardown_sql, validate_data_plan
 
 import unittest
 from pathlib import Path
@@ -76,7 +76,7 @@ class CaseBoundaryTests(unittest.TestCase):
                 self.assertEqual(replace.call_count, 2)
             self.assertEqual(store.read('state.json'), {'attempt': 2})
 
-    def test_scoped_cleanup_checks_all_rope_registered_tables(self):
+    def test_scoped_cleanup_checks_all_data_control_registered_tables(self):
         with TemporaryDirectory() as directory:
             root=Path(directory)
             env=Mock(spec=['stats'])
@@ -89,7 +89,7 @@ class CaseBoundaryTests(unittest.TestCase):
             self.assertFalse(agent.verify_cleanup(prepared,context),'registered rows must prevent CLEAN')
 
     def test_child_can_borrow_but_cannot_release_parent_lease(self):
-        with TemporaryDirectory() as directory:
+        with TemporaryDirectory() as directory, patch('tools.data_control.DataControl._cleanup_files'):
             env=DirectEnvironment(); env.resources.lock=Path(directory)/'lease.json'; env.state={'app':{}}
             parent=RunContext('11111111-1111-4111-8111-111111111111','shared',Path(directory))
             child=RunContext('22222222-2222-4222-8222-222222222222','case',Path(directory),lease_id=parent.run_id)
@@ -104,10 +104,10 @@ class CaseBoundaryTests(unittest.TestCase):
             env.resources.release(parent)
             self.assertFalse(env.resources.lock.exists())
 
-    def test_policy_exposes_tables_for_rope_scoped_verification(self):
+    def test_policy_exposes_tables_for_data_control_scoped_verification(self):
         marker='11111111-1111-4111-8111-111111111111'
         plan={'setupSql':f"INSERT INTO public.items (name) VALUES ('base-{marker}');",
-              'teardownSql':rope_teardown_sql(marker),'expectedSetupRows':1}
+              'teardownSql':data_control_teardown_sql(marker),'expectedSetupRows':1}
         value=validate_data_plan(plan,marker,{'items'})
         self.assertEqual(value['tables'], ['items'])
 

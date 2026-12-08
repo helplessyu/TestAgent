@@ -88,7 +88,7 @@ class SchemaEnrichmentTests(unittest.TestCase):
         self.assertEqual(data['constraints'], self.structure['constraints'])
         self.assertEqual(data['samples'], self.rows)
         self.assertEqual(data['sample_scope'], 'current_case')
-        sql = next(call.args[0] for call in self.env.query.call_args_list if 'e2e_rope.resources' in call.args[0])
+        sql = next(call.args[0] for call in self.env.query.call_args_list if 'data_control.resources' in call.args[0])
         for fragment in (OWNER, CASE, 'creator_run_id', 'NOT r.retired', 'LIMIT 2',
                          't."id"::text', "r.table_name=E'action'"):
             self.assertIn(fragment, sql)
@@ -129,7 +129,7 @@ class SchemaEnrichmentTests(unittest.TestCase):
                         resource_plan=plan, schema_mode='enriched')
         result = cli.run(self.args + ['--sample-column', 'type', '--sample-value', "card'Create"])
         self.assertTrue(result['ok'])
-        sql = next(call.args[0] for call in self.env.query.call_args_list if 'e2e_rope.resources' in call.args[0])
+        sql = next(call.args[0] for call in self.env.query.call_args_list if 'data_control.resources' in call.args[0])
         self.assertIn('t."board_id" = E\'31\'', sql)
         self.assertIn('t."type"::text = E\'card\'\'Create\'', sql)
         self.assertIn('LIMIT 2', sql)

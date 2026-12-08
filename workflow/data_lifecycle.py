@@ -19,8 +19,9 @@ def prepare_data(state, services, *, board_id=None, prepared=None):
                                     '\n'.join(decision['data_requirements']))
             request = build_data_request(services.case, assessment, services.context)
             if services.scope and services.scope.sandbox is not None:
-                request += ('\n【用例沙箱】项目、默认看板、基础列表及卡片均已在后台为本用例新建。'
-                            '修改或删除仅针对本用例数据；其他缺失的靶子继续用本用例 UUID 在后台创建。'
+                request += ('\n【用例沙箱】默认本地账号（is_admin=false，已是默认项目的 project_manager 和默认看板的 editor）、'
+                            '项目、默认看板、基础列表及卡片均已在后台为本用例新建。'
+                            '修改或删除仅针对本用例数据；其他缺失的前置目标数据继续用本用例 UUID 在后台创建。'
                             '创建功能本身必须留给页面执行，不能后台预先创建被测新实体来替代原步骤。'
                             '不得复用上条用例的残留数据，不得操作既有业务数据。')
             bound_board = services.scope.board_target if services.scope else None

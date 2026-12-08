@@ -1,9 +1,9 @@
-"""INSERT plans on the original database; Data Rope owns tracking and cleanup."""
+"""INSERT plans on the original database; Data Control owns tracking and cleanup."""
 import copy
 import json
 from functools import partial
 from exceptions import DataPlanRejected, IntegrationError, PlanningOutputError, setup_result_uncertain
-from tools.sql_policy import rope_teardown_sql, validate_data_plan
+from tools.sql_policy import data_control_teardown_sql, validate_data_plan
 from runtime.state_store import write_json
 from runtime.debug_trace import debug_event
 
@@ -37,20 +37,28 @@ class DirectDataAgent:
                 request += ('\n【当前页面定位提示】' + json.dumps(board_target, ensure_ascii=False)
                             + '\n按原文需要创建或引用本用例的其他看板和列表，不限制在此列表内。')
         request += ("\n【通用目标执行约束】按当前用例需求新增最少数据，不固定数量或业务表。"
-                    "仅使用目标库已有 public 表和明确列清单的 INSERT INTO public.table (columns) VALUES (...)；"
-                    "禁止 UPDATE、DDL、CTE、INSERT SELECT、事务控制和子查询。"
+                    "仅使用目标库已有 public 表和明确列清单的 INSERT，默认使用 VALUES (...)。"
+                    "当原用例需要大量同类记录且 50 <= N <= 2000 时，可以使用 "
+                    "INSERT INTO public.table (columns) SELECT expressions FROM generate_series(1,N) AS g(i)。"
+                    "数量按用例要求满足条件即可，例如至少1000张可准备1000或1001张；2000是允许上限，不是默认造数目标。"
+                    "序列仅支持原有常量、i、i::bigint、i::text、base+i、i*step、base+i*step、'前缀'||i（或i::text，可再拼字符串后缀）。"
+                    "base/step为整数常量；裸i按int4，i::bigint按int8，常量按大小提升类型，每步乘加及最终结果不得溢出。"
+                    "外键、隐式关联及写入范围限定列必须使用固定常量；user_account/user_prefs/attachment禁用序列。"
+                    "序列行不能作为同一候选后续INSERT的新建父记录依据，父记录用VALUES；优先省略id使用表默认值，显式序列id须均为正且不重复。"
+                    "整份setupSql累计最多5000行，含VALUES和所有序列。"
+                    "禁止UPDATE、DDL、CTE、其他INSERT SELECT、事务控制、子查询、业务表SELECT、JOIN、WHERE、UNION和未开放函数/表达式。"
                     "VALUES 支持字符串/数字/布尔/NULL/DEFAULT/current_timestamp/current_date、now()、gen_random_uuid()，"
                     "以及 text/uuid/json/jsonb/timestamp/timestamptz/date/integer/bigint/numeric/boolean 等内置类型转换。"
                     "本用例需要的业务数据及关联数据全部新建，只能引用本用例已创建的数据。"
                     "生成 SQL 前自行用 db table 查询目标表和所需关联表，识别必填外键以及原文需要的业务关联。"
                     "缺少父记录时先为它准备必要前置，把父记录和子记录放入同一份 SQL 候选，先父后子并统一新 ID；"
                     "不要等插入失败再发现依赖，也不要为未使用的可空字段额外造数；不得用旧数据满足外键。"
-                    "仅新建本用例专属业务记录，禁止写入全站单例或系统级配置表；若任务没有可合法新建的用例级业务行，或无法在此规则下准备，直接返回 FAIL 说明原因。expectedSetupRows 是全部显式插入行数，须为大于等于 1 的整数。"
+                    "仅新建本用例专属业务记录，禁止写入全站单例或系统级配置表；若任务没有可合法新建的用例级业务行，或无法在此规则下准备，直接返回 FAIL 说明原因。expectedSetupRows 是全部INSERT实际新增行数（序列计N），须为1至5000的整数。"
                     "dataSummary 说明准备了什么；testData 提供浏览器可识别的名称、计数、业务身份，不能包含凭据。")
         request += ('\n【统一归属与清理】后台和页面新增记录由数据库触发器在同一事务中登记主键，'
                     '业务字段保持合法值，无需为归属写入 UUID；不得生成 DELETE 清理语句。'
                     '新增 attachment 时，dirname 仅允许字母、数字、下划线或连字符（如 gen_random_uuid()::text 或无空格目录名），不得包含空格或路径符号。'
-                    'teardownSql 完整使用宿主提供的调用：' + rope_teardown_sql(context.run_id))
+                    'teardownSql 完整使用宿主提供的调用：' + data_control_teardown_sql(context.run_id))
         request += ('\n【临时账号】默认可用账号属于本用例，可按原文修改或删除；多操作人也只能使用本用例账号。'
                     '\n新增 user_account 使用唯一用户名/邮箱和 password=NULL；用于登录的 username 必须为 3–16 字符，使用简短唯一值，不拼接完整 UUID（数据库列为 text，不代表应用层没有长度限制）；同时准备 user_prefs、所需权限及成员关系，created_by_id 用当前执行账号。'
                     '\n密码由宿主凭据工具按明确 user_id 初始化；填写密码与建立浏览器登录态相互独立，不得猜哈希、返回凭据或覆盖未知密码；ID 冲突或前置不足返回 FAIL。')
@@ -190,11 +198,11 @@ class DirectDataAgent:
             return
         print("阶段：销毁本轮数据。", flush=True)
         try:
-            result = env.resources.cleanup_rope(context)
+            result = env.resources.cleanup_data_control(context)
             if isinstance(result, dict) and result.get('status') == 'CLEAN':
-                item['plan']['execution']['teardown'] = {**result, 'method': 'data_rope'}
+                item['plan']['execution']['teardown'] = {**result, 'method': 'data_control'}
             else:
-                raise RuntimeError('ROPE_CLEANUP_NOT_VERIFIED')
+                raise RuntimeError('DATA_CONTROL_CLEANUP_NOT_VERIFIED')
         finally:
             self._save(prepared)
 
@@ -206,7 +214,7 @@ class DirectDataAgent:
         clean = execution["after_teardown"]["ownedRows"] == 0
         execution["cleanup_status"] = "CLEAN" if clean else "DIRTY"
         self._save(prepared)
-        debug_event('data.cleanup', 'Data Rope 本用例登记数据残留检查完成', {'execution': execution},
+        debug_event('data.cleanup', 'Data Control 本用例登记数据残留检查完成', {'execution': execution},
                     status='PASS' if clean else 'FAIL', source='tools/direct_data.py · DirectDataAgent.verify_cleanup')  # DEBUG_TRACE
         return clean
 

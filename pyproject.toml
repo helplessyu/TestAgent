@@ -1,7 +1,7 @@
 [project]
 name = "scenario-e2e"
 version = "0.1.0"
-description = "Three-agent LangGraph workflow for original Markdown test cases"
+description = "LangGraph E2E workflow with a scenario evaluation module and two agents for original Markdown test cases"
 requires-python = ">=3.10"
 dependencies = [
     "bcrypt==5.0.0",

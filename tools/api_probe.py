@@ -31,22 +31,22 @@ UNCERTAIN_MESSAGE = ('停止调用所有工具，不再探查或重试；立即�
                      '{"status":"FAIL","reason":"说明本次探查失败及结果未确认的原因"}。')
 
 
-class ApplicationProbe:
+class APIProbe:
     def __init__(self, environment, context):
         self.environment, self.context = environment, context
         self.owner, self.creator = str(UUID(context.lease_id or context.run_id)), str(UUID(context.run_id))
-        self.path = context.evidence_dir / 'app-probe.json'
+        self.path = context.evidence_dir / 'api-probe.json'
         self.record = json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {
             'owner': self.owner, 'creator': self.creator, 'requests': []}
         if (self.record['owner'], self.record['creator']) != (self.owner, self.creator):
-            raise ValueError('Application probe evidence belongs to another case')
+            raise ValueError('API probe evidence belongs to another case')
 
     @staticmethod
     def validate(args):
         try:
-            ApplicationProbe._validate(args)
+            APIProbe._validate(args)
         except (ValueError, TypeError, OverflowError) as error:
-            raise ApplicationProbe._argument_error(error, args) from None
+            raise APIProbe._argument_error(error, args) from None
 
     @staticmethod
     def _argument_error(error, args):
@@ -77,7 +77,7 @@ class ApplicationProbe:
     @staticmethod
     def _validate(args):
         if not isinstance(args, dict):
-            raise ValueError('Expected application probe arguments')
+            raise ValueError('Expected API probe arguments')
         action = args.get('action')
         if action == 'catalog':
             if set(args) - {'action', 'resource'} or ('resource' in args and (
@@ -101,7 +101,7 @@ class ApplicationProbe:
                 raise ValueError('Missing required application fields; consult catalog')
             for key, value in values.items():
                 if key == 'listId':
-                    ApplicationProbe._id(value)
+                    APIProbe._id(value)
                     if 'position' not in values:
                         raise ValueError('Moving a card requires position')
                 elif key == 'position':
@@ -115,7 +115,7 @@ class ApplicationProbe:
                         raise ValueError(key + ' must be a nonempty string of at most 1000 characters')
         else:
             raise ValueError('Use catalog, create, update, delete or observe; no arbitrary API requests')
-        ApplicationProbe._id(args.get('id'))
+        APIProbe._id(args.get('id'))
 
     @staticmethod
     def _id(value):
@@ -131,7 +131,7 @@ class ApplicationProbe:
         if not re.fullmatch('[a-z][a-z0-9_]*', table):
             raise ValueError('Invalid registered table')
         join = f' JOIN public."{table}" t ON t.id=r.row_id' if present else ''
-        valid = self.environment.query('SELECT EXISTS (SELECT 1 FROM e2e_rope.resources r' + join
+        valid = self.environment.query('SELECT EXISTS (SELECT 1 FROM data_control.resources r' + join
             + ' WHERE ' + self._predicate() + f' AND r.table_name={sql_literal(table)} AND r.row_id={row_id})::text;')
         if valid != 'true':
             raise ValueError('Target/reference must be an existing record owned by this case')
@@ -141,14 +141,14 @@ class ApplicationProbe:
         for offset in range(0, 501, 20):
             page = json.loads(self.environment.query(
                 "SELECT coalesce(json_agg(x),'[]'::json)::text FROM (SELECT table_name,row_id::text AS id "
-                'FROM e2e_rope.resources r WHERE ' + self._predicate()
+                'FROM data_control.resources r WHERE ' + self._predicate()
                 + f' ORDER BY table_name,row_id LIMIT 20 OFFSET {offset}) x;'))
             rows.update((row['table_name'], row['id']) for row in page)
             if len(rows) > 500:
-                raise ValueError('Application probe registration budget exceeded')
+                raise ValueError('API probe registration budget exceeded')
             if len(page) < 20:
                 return rows
-        raise ValueError('Application probe registration budget exceeded')
+        raise ValueError('API probe registration budget exceeded')
 
     def _row(self, table, row_id):
         if table in {'session', 'user_account', 'user_prefs'}:
@@ -181,7 +181,7 @@ class ApplicationProbe:
             if not isinstance(response, dict) or not isinstance(response.get('item'), dict):
                 raise ValueError('Application create response has no verified target ID')
             row_id = response['item'].get('id')
-            ApplicationProbe._id(row_id)
+            APIProbe._id(row_id)
         if row_id is not None:
             target['id'] = row_id
         if args['action'] != 'create' and 'target_after' in evidence:
@@ -232,15 +232,15 @@ class ApplicationProbe:
                 self._owned(args['table'], args['id'], present=False)
                 return {'ok': True, 'data': self._row(args['table'], args['id'])}
             if self.unsettled:
-                raise ValueError('Unsettled application probe')
+                raise ValueError('Unsettled API probe')
             if len(self.record['requests']) >= 12:
-                raise ValueError('Application probe mutation budget exhausted')
+                raise ValueError('API probe mutation budget exhausted')
             env, action, resource = self.environment, args['action'], args['resource']
             state = env.ensure()
             worker, account = state.get('worker', {}), env.case_account
             if (self.context.resource_plan is not None or worker.get('sandbox') is not True
                     or not isinstance(account, dict) or account['user_id'] != worker.get('user_id')):
-                raise ValueError('Application probes require an unrestricted current-case sandbox actor')
+                raise ValueError('API probes require an unrestricted current-case sandbox actor')
             self._owned('user_account', worker['user_id'])
             parent = 'list' if resource == 'card' else 'board'
             self._owned(parent if action == 'create' else resource, args['id'])
@@ -250,13 +250,13 @@ class ApplicationProbe:
             token = env.resources.browser_owner_token(self.context)
             if not token:
                 raise ValueError('Signed application ownership is required')
-            env.resources.verify_parallel_target(env.resources.signing_key or _settings().get('E2E_ROPE_SIGNING_KEY'))
+            env.resources.verify_parallel_target(env.resources.signing_key or _settings().get('DATA_CONTROL_SIGNING_KEY'))
             before = self._registry()
             target_before = None if action == 'create' else self._row(resource, args['id'])
             entry = {'arguments': args, 'status': 'STARTED', 'phase': 'login'}
             self.record['requests'].append(entry)
             write_json(self.record, self.path)
-            headers = {'Cookie': 'e2eRopeOwner=' + token}
+            headers = {'Cookie': 'dataControlOwner=' + token}
             app = state['app']
             public = ApplicationAPI('4gaBoards', app['baseUrl'], headers=headers, timeout=15)
             access = public.request('POST', '/api/access-tokens', {
@@ -298,7 +298,7 @@ class ApplicationProbe:
             details = {'code': 'PROBE_UNCERTAIN' if uncertain else 'PROBE_REJECTED',
                        'phase': entry.get('phase') if entry else 'validation',
                        'message': UNCERTAIN_MESSAGE if uncertain else str(self._argument_error(error, args)) if isinstance(error, ValueError)
-                       else 'Application probe unavailable; do not retry writes.'}
+                       else 'API probe unavailable; do not retry writes.'}
             if getattr(error, 'code', None):
                 details['cause'] = error.code
             result = {'ok': False, 'error': details}
