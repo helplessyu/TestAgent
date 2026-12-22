@@ -1,6 +1,6 @@
 ---
 name: chat2db-cli
-description: Inspect this project's configured database through chat2db_cli and obtain case-owned format evidence through api-probe.
+description: Inspect database metadata, case evidence and host-issued IDs.
 metadata:
   version: "0.2.1-project.4"
   upstream-version: "0.2.1"
@@ -23,9 +23,11 @@ Choose tables/operations yourself. Follow the caller's SQL and ownership contrac
 - `["board-list","--json"]`: supplied case user/project/board/list tuple.
 - `["test-user","--json"]`: public test identity facts.
 - `["reference-ids","<table>","--json"]`: at most five current-case rows; no additional options.
+- `split-shared <doc> <table> <reason> --json` (group) or `revise-targets <doc> <json> <reason> --json`.
+- Aux IDs: `allocate-ids <table> <1..1000> --json` (inspect first).
 
 ## api-probe
 
-When database evidence is insufficient, optionally query `catalog` (with `resource=card/list` for one resource, or omit it for all), then choose normal create/update/delete operations. Parameter rejections include valid JSON examples. Inline new-record format fields are actual observations; use `observe(table,id)` only for additional detail. Account for probe records in scenario counts and preserve fixtures needed by the test.
+When database evidence is insufficient, consult `catalog` for operation fields (optional `resource=card/list`). Use only current-case IDs. Inline fields are observations. Use `observe(table,id)` for extra detail. Follow the phase rules for probe lifetime and row counts.
 
-On `PROBE_UNCERTAIN`, stop ALL tool calls and immediately return `{"status":"FAIL","reason":"specific probe failure"}`. Never retry an uncertain write or invent unavailable formats.
+On `PROBE_UNCERTAIN`, stop ALL tool calls and immediately return a JSON object with `status` set to `FAIL` and the observed failure in `reason`. Never retry an uncertain write or invent unavailable formats.

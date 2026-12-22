@@ -16,7 +16,7 @@ CASE = 'b31ae4e1-0ede-4577-84e1-18e57ac0643c'
 
 class APIProbeTests(unittest.TestCase):
     def setUp(self):
-        from tools.api_probe import APIProbe
+        from adapters.fourgaboards.api_probe import APIProbe
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.context = RunContext(CASE, 'case#1', Path(self.tmp.name), lease_id=OWNER)
@@ -50,7 +50,7 @@ class APIProbeTests(unittest.TestCase):
         self.env.query.assert_not_called()
         self.env.resources.verify_parallel_target.assert_not_called()
 
-    def test_parameter_rejections_include_valid_operation_examples(self):
+    def test_parameter_rejections_describe_fields_without_fabricated_arguments(self):
         invalid = [None, {'action': []}, {'action': 'catalog', 'resource': {}}, {'action': 'catalog', 'resource': None},
             {'action': 'catalog', 'resource': 'unknown'}, {'action': 'catalog', 'id': '42'},
             {'action': 'create', 'resource': 'list', 'id': '42', 'values': {'name': 'missing fields'}},
@@ -61,17 +61,17 @@ class APIProbeTests(unittest.TestCase):
             with self.subTest(args=args), self.assertRaises(ValueError) as rejected:
                 self.probe.validate(args)
             message = str(rejected.exception)
-            self.assertIn('正确调用示例', message)
-            examples = json.loads(message.split('正确调用示例：', 1)[1])
-            for example in examples:
-                self.probe.validate(example)
+            self.assertIn('catalog', message)
+            self.assertNotRegex(message, r'示例|123|456|65535')
+        with self.assertRaisesRegex(ValueError, 'isCollapsed'):
+            self.probe.validate({'action': 'create', 'resource': 'list', 'id': '42', 'values': {'name': 'x'}})
         self.env.query.assert_not_called()
 
-    def test_runtime_parameter_rejection_includes_example_but_uncertain_keeps_stop_instruction(self):
+    def test_runtime_rejection_preserves_cause_and_uncertain_keeps_stop_instruction(self):
         self.env.query.return_value = 'false'
         rejected = self.probe.run({'action': 'delete', 'resource': 'card', 'id': '42'})
         self.assertEqual(rejected['error']['code'], 'PROBE_REJECTED')
-        self.assertIn('正确调用示例', rejected['error']['message'])
+        self.assertIn('owned by this case', rejected['error']['message'])
         self.probe.record['requests'].append({'arguments': {'action': 'delete', 'resource': 'card', 'id': '42'},
                                              'status': 'UNCERTAIN'})
         result = self.probe.run({'action': 'catalog', 'resource': 'list'})
@@ -99,7 +99,7 @@ class APIProbeTests(unittest.TestCase):
 
     def test_target_and_move_destination_are_checked_before_authentication(self):
         with patch.object(self.probe, '_owned', side_effect=[None, ValueError('not owned')]) as owned, \
-                patch('tools.api_probe.ApplicationAPI') as api:
+                patch('adapters.fourgaboards.api_probe.ApplicationAPI') as api:
             result = self.probe.run({'action': 'update', 'resource': 'card', 'id': '42',
                                      'values': {'listId': '999', 'position': 1}})
         self.assertFalse(result['ok'])
@@ -113,7 +113,7 @@ class APIProbeTests(unittest.TestCase):
             ('delete', None, 'DELETE', '/api/cards/42'),
         ]:
             with self.subTest(action=action), TemporaryDirectory() as directory:
-                from tools.api_probe import APIProbe
+                from adapters.fourgaboards.api_probe import APIProbe
                 probe = APIProbe(self.env, RunContext(CASE, 'case#1', Path(directory), lease_id=OWNER))
                 public, api = Mock(), Mock()
                 public.request.return_value = {'item': 'private-access-token'}
@@ -121,7 +121,7 @@ class APIProbeTests(unittest.TestCase):
                 args = {'action': action, 'resource': 'card', 'id': '42'}
                 if values is not None:
                     args['values'] = values
-                with patch('tools.api_probe.ApplicationAPI', side_effect=[public, api]) as factory, \
+                with patch('adapters.fourgaboards.api_probe.ApplicationAPI', side_effect=[public, api]) as factory, \
                         patch.object(probe, '_owned'), \
                         patch.object(probe, '_registry', side_effect=[set(), {('action', '55')}]), \
                         patch.object(probe, '_row', return_value={'type': 'realEvent', 'data': {'actual': True}}):
@@ -141,17 +141,17 @@ class APIProbeTests(unittest.TestCase):
                     self.assertNotIn(secret, text)
 
     def test_uncertain_mutation_blocks_retries_across_generator_sessions(self):
-        from tools.api_probe import APIProbe
+        from adapters.fourgaboards.api_probe import APIProbe
         public, api = Mock(), Mock()
         public.request.return_value = {'item': 'private-access-token'}
         api.request.side_effect = IntegrationError('4gaBoards', 'NETWORK_ERROR')
-        with patch('tools.api_probe.ApplicationAPI', side_effect=[public, api]), \
+        with patch('adapters.fourgaboards.api_probe.ApplicationAPI', side_effect=[public, api]), \
                 patch.object(self.probe, '_owned'), patch.object(self.probe, '_registry', return_value=set()), \
                 patch.object(self.probe, '_row', return_value={}):
             failed = self.probe.run({'action': 'delete', 'resource': 'card', 'id': '42'})
         self.assertFalse(failed['ok'])
         again = APIProbe(self.env, self.context)
-        with patch('tools.api_probe.ApplicationAPI') as transport:
+        with patch('adapters.fourgaboards.api_probe.ApplicationAPI') as transport:
             blocked = again.run({'action': 'delete', 'resource': 'card', 'id': '42'})
         self.assertFalse(blocked['ok'])
         transport.assert_not_called()
@@ -190,14 +190,14 @@ class APIProbeTests(unittest.TestCase):
         self.assertIn('"status":"FAIL"', result['error']['message'])
 
     def test_malformed_success_response_stays_uncertain_and_blocks_the_next_write(self):
-        from tools.api_probe import APIProbe
+        from adapters.fourgaboards.api_probe import APIProbe
         for response in [None, [], 'unexpected', {'item': None}, {'item': []}, {'item': {}}]:
             with self.subTest(response=response), TemporaryDirectory() as directory:
                 probe = APIProbe(self.env, RunContext(CASE, 'case#1', Path(directory), lease_id=OWNER))
                 public, api = Mock(), Mock()
                 public.request.return_value = {'item': 'private-access-token'}
                 api.request.return_value = response
-                with patch('tools.api_probe.ApplicationAPI', side_effect=[public, api]), \
+                with patch('adapters.fourgaboards.api_probe.ApplicationAPI', side_effect=[public, api]), \
                         patch.object(probe, '_owned'), patch.object(probe, '_registry', return_value=set()), \
                         patch.object(probe, '_row', return_value={}):
                     result = probe.run({'action': 'create', 'resource': 'card', 'id': '42',
@@ -205,40 +205,40 @@ class APIProbeTests(unittest.TestCase):
                 self.assertEqual(result['error']['code'], 'PROBE_UNCERTAIN')
                 self.assertTrue(probe.unsettled)
                 restored = APIProbe(self.env, probe.context)
-                with patch('tools.api_probe.ApplicationAPI') as transport:
+                with patch('adapters.fourgaboards.api_probe.ApplicationAPI') as transport:
                     self.assertFalse(restored.run({'action': 'delete', 'resource': 'card', 'id': '42'})['ok'])
                 transport.assert_not_called()
 
     def test_move_destination_is_checked_after_owned_actor_and_target(self):
         with patch.object(self.probe, '_owned', side_effect=[None, None, ValueError('other case')]) as owned, \
-                patch('tools.api_probe.ApplicationAPI') as api:
+                patch('adapters.fourgaboards.api_probe.ApplicationAPI') as api:
             result = self.probe.run({'action': 'update', 'resource': 'card', 'id': '42',
                                      'values': {'listId': '999', 'position': 1}})
         self.assertFalse(result['ok'])
         self.assertEqual(owned.call_args.args, ('list', '999'))
         api.assert_not_called()
 
-    def test_existing_shared_actor_and_restricted_scopes_cannot_probe(self):
+    def test_existing_shared_actor_cannot_probe(self):
         self.env.ensure.return_value['worker']['sandbox'] = False
-        with patch('tools.api_probe.ApplicationAPI') as api:
+        with patch('adapters.fourgaboards.api_probe.ApplicationAPI') as api:
             result = self.probe.run({'action': 'delete', 'resource': 'list', 'id': '42'})
         self.assertFalse(result['ok'])
         api.assert_not_called()
 
     def test_started_request_survives_restart_and_blocks_mutations(self):
-        from tools.api_probe import APIProbe
+        from adapters.fourgaboards.api_probe import APIProbe
         self.probe.record['requests'].append({'arguments': {'action': 'delete', 'resource': 'card', 'id': '42'},
                                                'status': 'STARTED'})
         self.probe.path.write_text(json.dumps(self.probe.record), encoding='utf-8')
         restored = APIProbe(self.env, self.context)
         self.assertTrue(restored.unsettled)
-        with patch('tools.api_probe.ApplicationAPI') as api:
+        with patch('adapters.fourgaboards.api_probe.ApplicationAPI') as api:
             self.assertFalse(restored.run({'action': 'delete', 'resource': 'card', 'id': '42'})['ok'])
         api.assert_not_called()
         self.assertEqual(restored.run({'action': 'catalog'})['data']['previous_requests'][0]['status'], 'STARTED')
 
     def test_catalog_exposes_failure_evidence_to_a_fresh_planning_session(self):
-        from tools.api_probe import APIProbe
+        from adapters.fourgaboards.api_probe import APIProbe
         self.probe.record['requests'].append({'arguments': {'action': 'delete', 'resource': 'card', 'id': '42'},
             'status': 'UNCERTAIN', 'phase': 'operation', 'error_code': 'HTTP_500',
             'observed_after_failure': {'target_after': None,
@@ -253,31 +253,23 @@ class APIProbeTests(unittest.TestCase):
         public, api = Mock(), Mock()
         public.request.return_value = {'item': 'private-access-token'}
         api.request.return_value = {'item': {'id': '42'}}
-        with patch('tools.api_probe.ApplicationAPI', side_effect=[public, api]), \
+        with patch('adapters.fourgaboards.api_probe.ApplicationAPI', side_effect=[public, api]), \
                 patch.object(self.probe, '_owned'), patch.object(self.probe, '_registry', return_value=set()), \
                 patch.object(self.probe, '_row', return_value={}), \
-                patch('tools.api_probe.write_json', side_effect=[None, OSError('disk full')]):
+                patch('adapters.fourgaboards.api_probe.write_json', side_effect=[None, OSError('disk full')]):
             with self.assertRaises(OSError):
                 self.probe.run({'action': 'delete', 'resource': 'card', 'id': '42'})
         self.assertTrue(self.probe.unsettled)
-        with patch('tools.api_probe.ApplicationAPI') as transport:
+        with patch('adapters.fourgaboards.api_probe.ApplicationAPI') as transport:
             result = self.probe.run({'action': 'delete', 'resource': 'card', 'id': '42'})
         self.assertFalse(result['ok'])
         transport.assert_not_called()
-
-    def test_restricted_write_scope_rejects_probes_before_transport(self):
-        from dataclasses import replace
-        from tools.api_probe import APIProbe
-        scoped = APIProbe(self.env, replace(self.context, resource_plan={'writes': []}))
-        with patch('tools.api_probe.ApplicationAPI') as api:
-            self.assertFalse(scoped.run({'action': 'delete', 'resource': 'card', 'id': '42'})['ok'])
-        api.assert_not_called()
 
     def test_observe_deleted_registered_row_is_empty_and_never_replays_a_write(self):
         self.env.query.return_value = 'true'
         self.env.table_structure.return_value = {'columns': [{'name': 'id', 'type': 'int8'}]}
         self.env.case_data.sample_rows.return_value = []
-        with patch('tools.api_probe.ApplicationAPI') as api:
+        with patch('adapters.fourgaboards.api_probe.ApplicationAPI') as api:
             result = self.probe.run({'action': 'observe', 'table': 'card', 'id': '42'})
         self.assertEqual(result, {'ok': True, 'data': None})
         api.assert_not_called()
@@ -287,8 +279,8 @@ class APIProbeTests(unittest.TestCase):
 class LiveAPIProbeTests(unittest.TestCase):
     def test_api_formats_and_case_cleanup_without_a_model(self):
         from config import _settings
-        from runtime.document_sandbox import DocumentSandbox
-        from tools.api_probe import APIProbe
+        from adapters.fourgaboards.sandbox import DocumentSandbox
+        from adapters.fourgaboards.api_probe import APIProbe
         from tools.direct_environment import DirectEnvironment
         key = _settings()['DATA_CONTROL_SIGNING_KEY']
         env = DirectEnvironment(signing_key=key)

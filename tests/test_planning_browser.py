@@ -16,6 +16,8 @@ class PlanningBrowserTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.context = RunContext('11111111-1111-4111-8111-111111111111', 'case#1', Path(self.tmp.name))
         self.env = Mock()
+        from adapters import load_platform
+        self.env.platform = load_platform('4gaboards')
         self.env.query.return_value = 'true'
         self.env.ensure.return_value = {'app': {'baseUrl': 'http://127.0.0.1:1337'}, 'worker': {'user_id': '11'}}
         self.tools = Mock()
@@ -150,43 +152,3 @@ class PlanningBrowserTests(unittest.TestCase):
         for value in ('private-value', 'private-cookie'):
             self.assertIn(value, result['output'])
             self.assertIn(value, evidence)
-
-
-class PlanningBrowserCleanupTests(unittest.TestCase):
-    def test_failed_planning_browser_stop_blocks_workflow_resource_release(self):
-        from runtime.state_store import JsonRunStore
-        from workflow.runtime import RunServices
-        with TemporaryDirectory() as directory:
-            services = RunServices(Mock(), Mock(), Mock(), JsonRunStore(Path(directory)), 'run-1')
-            services.store.write('planning-browser.json', {
-                'run_id': 'run-1', 'case_id': 'case#1', 'worker_stopped': False})
-            self.assertFalse(services.browser_stopped())
-            from workflow.nodes.cleanup import cleanup
-            result = cleanup({'issues': []}, services)
-            self.assertEqual(result['cleanup_result']['ui'], 'DIRTY')
-            services.browser.release.assert_not_called()
-            services.data_agent.teardown.assert_not_called()
-
-    def test_checkpoint_recovery_stops_planning_browser_before_removing_data(self):
-        from runtime.case_checkpoint import recover_owner
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            evidence = root / 'opencode-session' / 'browser-probe'
-            evidence.mkdir(parents=True)
-            owner = '11111111-1111-4111-8111-111111111111'
-            (evidence / 'browser-state.json').write_text(json.dumps({
-                'run_id': owner, 'session': 'planning-session'}))
-            env = Mock()
-            env.query.side_effect = ['{"status":"DIRTY"}', '{"status":"CLEAN","remaining":0}']
-            stopped = []
-            def query(sql):
-                if 'cleanup_resources' in sql:
-                    self.assertEqual(stopped, ['planning-session'])
-                    return '{"status":"CLEAN","remaining":0}'
-                return '{"status":"DIRTY"}'
-            env.query.side_effect = query
-            browser = Mock()
-            browser.close.side_effect = lambda: stopped.append(browser.session)
-            with patch('runtime.case_checkpoint.DataControl'), \
-                 patch('tools.browser_evidence.AgentBrowserEvidence', return_value=browser):
-                recover_owner(env, owner, root, {'owner': owner, 'run_id': owner, 'artifacts_dir': str(root)})

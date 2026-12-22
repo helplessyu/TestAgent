@@ -1,14 +1,16 @@
+from tests.support import cleanup_sql
 import os
 from pathlib import Path
-from tempfile import TemporaryDirectory, gettempdir
+from tempfile import gettempdir
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from schemas import PreparedData, RunContext
-from tools.direct_data import DirectDataAgent
+from schemas import RunContext
 from tools.direct_environment import DirectEnvironment
-from tools.sql_policy import data_control_teardown_sql, validate_data_plan
+from tests.support import logical_snapshot
+from tools.sql_policy import validate_data_plan
+from adapters import load_platform
 
 
 RUN = '11111111-1111-4111-8111-111111111111'
@@ -20,14 +22,16 @@ def target_plan(run_id=RUN, actor='11', user='71'):
                         f"VALUES ({user},'e2et{run_id.replace('-', '')[:10]}','{run_id}@e2e.invalid',"
                         f"'Target {run_id}',false,{actor});"
                         f"INSERT INTO public.user_prefs (id,subscribe_to_own_cards) VALUES ({user},false);",
-            'teardownSql': data_control_teardown_sql(run_id)}
+            'teardownSql': cleanup_sql(['user_prefs','user_account'])}
 
 
 class TargetUserTests(TestCase):
     def environment(self):
         env = DirectEnvironment()
+        env.relation_snapshot = logical_snapshot(('user_account', 'created_by_id', 'user_account', 'id'),
+                                                 ('user_prefs', 'id', 'user_account', 'id'))
         env.named_parents = Mock(return_value={})
-        env.state = {'id': 'direct', 'app': {},
+        env.state = {'id': 'direct', 'platform': '4gaboards', 'app': {},
                      'worker': {'user_id': '11', 'project_id': '21', 'board_id': '31'}}
         env.resources.lease_run = env.resources.case_run = RUN
         env.foreign_keys = lambda table: ([
@@ -40,6 +44,7 @@ class TargetUserTests(TestCase):
     def validate(self, plan, env=None):
         env = env or self.environment()
         return validate_data_plan(plan, RUN, {'user_account', 'user_prefs', 'board_membership'},
+                                  platform=load_platform('4gaboards'),
                                   row_validator=env.validate_worker_row)
 
     def test_target_and_preferences_have_host_validated_identity_without_polluting_preferences(self):
@@ -67,53 +72,12 @@ class TargetUserTests(TestCase):
             plan = target_plan()
             plan['setupSql'] += f"INSERT INTO public.board_membership (board_id,user_id,role) VALUES ({board},71,'viewer');"
             plan['expectedSetupRows'] = 3
+            plan['teardownSql'] = cleanup_sql(['board_membership','user_prefs','user_account'])
             if board == '31':
                 self.assertEqual(self.validate(plan, env)['expected_rows'], 3)
             else:
                 with self.assertRaises(ValueError):
                     self.validate(plan, env)
-
-    def test_data_agent_uses_normal_setup_for_target_preferences_and_exposes_validated_target(self):
-        with TemporaryDirectory() as tmp:
-            env = self.environment()
-            env.resources = Mock()
-            env.resources.execute_setup.return_value = {'executed': True}
-            env.resources.dry_run_setup.return_value = {'ok': True, 'rolled_back': True, 'registered_rows': 2}
-            env.connect = Mock()
-            env.connect.return_value.config.data_source_id = 1
-            env.stats = Mock(side_effect=[{'ownedRows': 0}, {'ownedRows': 2}])
-            generator = Mock()
-            generator.prepare.return_value = PreparedData('target')
-            generator.describe.return_value = target_plan()
-            agent = DirectDataAgent(env, generator)
-            context = RunContext(RUN, 'case#1', Path(tmp), lease_id=RUN)
-            prepared = agent.prepare('Prepare a disposable user', context)
-            agent.setup(prepared, context)
-            env.resources.execute_setup.assert_called_once()
-            self.assertEqual(agent.test_data(prepared)['target_users'][0]['user_id'], '71')
-            self.assertNotIn('password', agent.test_data(prepared)['target_users'][0])
-
-    def test_supplement_counts_new_rows_only_and_cannot_execute_twice(self):
-        with TemporaryDirectory() as tmp:
-            env = self.environment()
-            env.state['worker']['sandbox'] = True
-            env.resources = Mock()
-            env.resources.execute_setup.return_value = {'executed': True}
-            env.resources.dry_run_setup.return_value = {'ok': True, 'rolled_back': True, 'registered_rows': 2}
-            env.connect = Mock()
-            env.connect.return_value.config.data_source_id = 1
-            env.stats = Mock(side_effect=[{'ownedRows': 4}, {'ownedRows': 6}])
-            generator = Mock()
-            generator.prepare.return_value = PreparedData('target')
-            generator.describe.return_value = target_plan()
-            agent = DirectDataAgent(env, generator)
-            context = RunContext(RUN, 'case#1', Path(tmp), lease_id=RUN)
-            prepared = agent.prepare('Prepare an additional target', context)
-            agent.setup(prepared, context)
-            self.assertEqual(agent.test_data(prepared)['created_row_count'], 2)
-            with self.assertRaisesRegex(ValueError, '不能重复造数'):
-                agent.setup(prepared, context)
-            env.resources.execute_setup.assert_called_once()
 
 
 @skipUnless(os.environ.get('E2E_TARGET_USER_INTEGRATION') == '1', 'Opt-in local DB check; model construction blocked')

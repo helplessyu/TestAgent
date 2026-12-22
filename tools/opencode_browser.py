@@ -7,7 +7,6 @@ from pathlib import Path
 import shutil
 import time
 import threading
-from uuid import uuid4
 
 from config import load_browser_config, load_opencode_config
 from exceptions import IntegrationError, IntegrationNotConfigured
@@ -19,6 +18,8 @@ from tools.opencode_process import OpenCodeProcess
 from tools.browser_cli import BrowserCLI
 from contracts.browser import expectation_items, validate_checks
 from contracts.model_json import parse_model_json
+
+_PROMPTS = Path(__file__).resolve().parents[1] / 'prompts'
 
 _FALLBACK_EVIDENCE_FIELDS = ('snapshot_unavailable', 'observation_method', 'snapshot_error',
                              'fallback_text', 'fallback_text_total_chars', 'fallback_truncated',
@@ -45,7 +46,8 @@ class OpenCodeBrowser(BrowserCLI, OpenCodeProcess):
     def _reset_progress(self):
         with self._turn_lock:
             self._phase_turns = 0
-        self._turn_notices, self._probe_reads = set(), 0
+        self._turn_notices = set()
+        self._calls_since_check, self._stall_notices = 0, set()
         self._worker_complete_event.clear()
         self._preparation_message, self._preparation_end = None, None
 
@@ -126,10 +128,6 @@ class OpenCodeBrowser(BrowserCLI, OpenCodeProcess):
         status = 'FAIL'
         try:
             self.tools.start(context, self.budget, time.monotonic() + self.budget.timeout)
-            resource_guidance = ('执行前先核对 test_data.scheduled_resources 中已占用的表和记录范围。'
-                                 'where 为空表示整表，其余字段须同时匹配。只操作已声明的目标，'
-                                 '如果无法确认页面对象属于该范围，记录前置 FAIL。\n'
-                                 if (test_data or {}).get('scheduled_resources') else '')
             target_guidance = 'test_data.board_target 仅为初始定位提示，可按原文使用本用例的其他目标。\n'
             worker = self.tools.browser.state.get('worker')
             if isinstance(worker, dict):
@@ -141,68 +139,19 @@ class OpenCodeBrowser(BrowserCLI, OpenCodeProcess):
                                     + '。' + role_note
                                     + '这些是初始定位信息，可按原文使用本用例创建的其他账号、项目和看板。'
                                     '所有关联必须属于本用例；默认账号和目标仅表示可用资源，不证明当前页面或登录态。\n')
-            prompt = ('宿主初始化只准备独立会话资源，Chrome、登录与导航由你按需触发；当前状态以本阶段交接为准。CLI 参数不要包含 session 或全局配置。'
-                      '按原文决定入口，用第一条所需工具调用开始即可，不必单独输出计划。'
-                      '直接 browser_cli open 当前应用页面会按需启动匿名浏览器；需要已登录前置时，显式调用 browser_session(mode=authenticated,user_id=本用例账号ID)，再自行导航。'
-                      '必须预先存在的业务数据已由后台统一准备。'
-                      '临时输入与负向输入由你按原文现场构造，不限于邮箱、用户名、搜索词、token/邀请码、资源 ID、超长文本或非法格式；不要因它们没有对应业务记录而判缺少前置目标数据，也不要提前把它们写库变成有效数据。'
-                      '负向资源页面仅在宿主核验属于本用例或业务表与其他用例台账均无该对象时放行；查询异常不能视为不存在。普通输入是否满足无效、未注册或无匹配条件须依据实际应用响应，不能声称已查库或把撞上已有数据当成负向验证。'
-                      '需要已有账号的登录前置仍使用本用例真实身份；测试不存在账号登录失败时，在匿名页面按原步骤输入构造的账号，不请求宿主代登录该假账号。'
-                      '测试原文要求的创建操作必须通过原文要求的界面完成，不得用后台造数替代被测动作。'
-                      '前置阶段禁止新建、修改或删除业务数据。按 test_data 定位本用例目标，缺少目标时记录前置 FAIL，不遍历其他对象或自行补数。'
-                      '结束后由宿主统一回收本用例数据，无需擅自补做页面清理步骤。全站单例等无法独立造数的写入应记录前置失败。'
-                      '默认可用账号为本用例新建，可按原始步骤修改或删除；禁止使用既有账号或其他用例的数据充当业务对象。'
-                      '用户修改/删除仅操作本用例身份或 test_data 中的本用例 target_users。'
-                      'browser_session 只改变认证状态，不替你选择账号管理页或看板；不能靠额外提权绕过原步骤失败。'
-                      'browser_session(mode=anonymous) 显式请求新的匿名会话，不选择凭据账号，不创建业务数据。'
-                      '验收页面由原文预期决定，允许跳转、退出和删除后的页面，不要求停留在初始看板。'
-                      '账号范围仍只接受当前应用的页面；用户列表和编辑弹窗的操作对象以本用例临时身份、待测目标对象为准，不能仅凭 URL 判断。'
-                      'protected=false 的身份可按原步骤修改或删除。密码不向模型公开；用 fill_identity_secret(selector,user_id,field) 为指定本用例账号填写 password 或 new_password，不必先登录成该账号。'
-                      'host_login_user_id 只记录本浏览器会话最近一次宿主成功登录的账号，不表示页面实时登录态；页面操作和填写其他账号密码不改变它，当前页面与登录结果由你根据真实现场判断。'
-                      '改密后需要建立已登录前置时用 browser_session(mode=authenticated,user_id=同一账号ID,use_new_password=true)。宿主登录不能替代原步骤要求的 UI 登录/退出操作。'
-                      '步骤需要修改、删除记录时，仅使用当前用例专有的测试数据。'
-                      '前置准备与正式执行由宿主分阶段调度，只执行当前任务要求的阶段。'
-                      '截图和文本证据由宿主自动采集。\n'
-                      + resource_guidance
+            prompt = ((_PROMPTS / 'browser_common.txt').read_text(encoding='utf-8')
                       + target_guidance
                       + json.dumps({'run_id': context.run_id, 'case_id': case.case_id,
                                     'original_case': asdict(case), 'expected': expectation_items(case.expected),
                                     'test_data': test_data or {}}, ensure_ascii=False))
-            answer = self._run_phase('preparation', prompt + '\n【当前任务：仅前置准备】'
-                '请通过原生 skill 工具加载 agent-browser，然后用 browser_cli args=["skills","get","core"] '
-                '读取宿主正式操作摘要；完整实时指南及 hash 由宿主留证。'
-                '前置准备以当前页快照确认符合原文的登录/匿名状态、目标页面和必要界面状态即可；'
-                '身份、角色、成员关系及后台已预置的数据内容结合 test_data 交接信息与当前页表现确认即可，仅在原文要求或页面有矛盾时再做针对性核查。'
-                '不要为了预查 DOM/样式/网络细节而连续调用 get html、get attr、get count、get box 或 network requests，也不提前执行原文操作步骤。'
-                '条件确认后立即调用 record_preparation(READY, observed)，缺少必要前置时记录 FAIL；调用后由宿主直接结束前置。\n'
+            answer = self._run_phase('preparation', prompt + (_PROMPTS / 'browser_preparation.txt').read_text(encoding='utf-8')
                 + json.dumps({'browser_state': self.tools.status()}, ensure_ascii=False))
             if self.preparation and self.preparation['status'] == 'READY' and answer['status'] == 'READY':
                 handoff = {'preparation': self.preparation, 'test_data': self.data,
                     'board_target': self.board_target, 'browser_state': self.tools.status(),
                     'current_url': self.preparation['url']}
                 write_json(handoff, self.directory / 'handoff.json')
-                answer = self._run_phase('execution', prompt + '\n【当前任务：正式执行与验收】'
-                    '前置准备已由上个任务核验完成。沿用同一浏览器和用例数据；browser_state 仅记录浏览器资源和宿主登录操作的账号，不声明页面实时登录态。'
-                    '先观察当前页面以获取有效定位引用，不重复前置检查或初始化登录；原文要求的登录和退出仍照步骤执行。'
-                    '正式执行按原始步骤和顺序操作。预期只用于验收，不授予额外操作。'
-                    '允许定位控件、滚动、等待和观察。禁止为了得到预期结果擅自修改原步骤未授权的开关、筛选模式、配置或数据。'
-                    '例如，选择日期不授权勾选仅显示当天。选定的日期或目标对象必须在操作和关联验收中保持一致。'
-                    '原步骤可以执行但结果与预期不符时，按原步骤执行并记录真实 FAIL。不要补做操作让结果通过。'
-                    '某项预期已有足够现场证据时，立即调用 record_check 单独留证，不等其他预期全部查完再集中提交；不能事后猜测中间状态。'
-                    '不得为诊断未出现的预期而反向撤销原步骤终态，或改填原文未授权的试探输入。原文要求的多次切换、多组输入仍按原顺序逐项执行与留证。'
-                    '已发生影响验收的步骤偏离时，受影响的预期用 record_check 记录 FAIL、confirmed=false 和 basis=step_deviation，说明具体偏离。'
-                    '每个用例步骤开始前，确定目标、可观察的成功信号和探查上限。每次操作后根据界面反馈判断是否接近该目标。'
-                    '没有进展时，只尝试有新依据且仍能验证原步骤的路径。必需控件缺失时，检查当前界面和至多一个有明确依据的其他入口。'
-                    '操作后若已有的页面与网络观察整体未显示进展，按缺少的事实选择一次有针对性的核查：'
-                    '例如 get attr <目标> <属性>（如 class、disabled 或 aria-invalid），或 get html <局部容器如 form>，确认文本快照未体现的属性或样式反馈。'
-                    '不必为每次操作机械地重复查询 URL、快照和网络；没有新依据时，不反复重填、按回车、重复点击或 hover 空转。'
-                    'network requests 仅返回 requestId/method/status/url/resourceType 精简列表；'
-                    '核对完整请求头、请求体或响应内容须用 network request <requestId>。'
-                    '合理等待及针对性核查后，正式执行中仍无预期文案或状态变化时，应及时用 record_check 如实记录，'
-                    '不把样式变化当作未出现的文字提示；原文有多组输入时逐组留证并继续下一组，不无限重试当前组。'
-                    '达到探查上限或没有新路径时，停止该步骤，用 record_check 保存受影响预期的现场并说明原因。替代操作的结果不能用于判定原步骤通过。'
-                    '缺少证据的预期记录 FAIL 和 confirmed=false，并说明原因。'
-                    '最后只返回 JSON {"status":"PASS/FAIL","summary":"中文说明"}。\n'
+                answer = self._run_phase('execution', prompt + (_PROMPTS / 'browser_execution.txt').read_text(encoding='utf-8')
                     + json.dumps(handoff, ensure_ascii=False))
             status, summary = answer['status'], answer['summary']
             if self.phase == 'preparation':
@@ -247,7 +196,7 @@ class OpenCodeBrowser(BrowserCLI, OpenCodeProcess):
                 if (guide[recorded] != expected[key]
                         or hashlib.sha256(guide[content].encode('utf-8')).hexdigest() != expected[key]):
                     raise ValueError('Guide changed')
-            summary = Path(__file__).with_name('opencode_browser') / 'core_guide.txt'
+            summary = _PROMPTS / 'browser_core_guide.txt'
             if hashlib.sha256(summary.read_text(encoding='utf-8').encode('utf-8')).hexdigest() != expected['model_guide_sha256']:
                 raise ValueError('Summary changed')
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -272,7 +221,7 @@ class OpenCodeBrowser(BrowserCLI, OpenCodeProcess):
         self._reset_progress()
         self._phase_deadline, self._next_time_hint = deadline, 0
         self.tools.deadline = self.tools.browser.deadline = deadline
-        public, stdout, status, completed = [], '', 'FAIL', False
+        public, stdout, status = [], '', 'FAIL'
         preparation_ended, partial_tail = False, False
         started = time.monotonic()
         self.bridge = OpenCodeToolBridge(self._dispatch)
@@ -302,7 +251,7 @@ class OpenCodeBrowser(BrowserCLI, OpenCodeProcess):
             if code:
                 raise IntegrationError('OpenCode', 'PROCESS_FAILED')
             answer = self._verify_events(public)
-            status, completed = answer['status'], True
+            status = answer['status']
         except IntegrationError as error:
             stdout = getattr(error, 'stdout', stdout)
             if error.code == 'STOP_NOT_CONFIRMED':
@@ -321,7 +270,6 @@ class OpenCodeBrowser(BrowserCLI, OpenCodeProcess):
                     if isinstance(value, dict) and value.get('type') in {'tool_use', 'text', 'step_start', 'step_finish', 'error'}:
                         public.append(value)
             self.events.extend(public)
-            self._record_usage(public, failed=not completed or not self.callbacks_stopped)
             write_json(public, directory / 'events.json')
             write_json({'phase': phase, 'status': status, 'max_turns': self.budget.max_turns,
                         'timeout_seconds': self.budget.timeout,
@@ -339,6 +287,8 @@ class OpenCodeBrowser(BrowserCLI, OpenCodeProcess):
         return answer
 
     def _dispatch(self, name, args):
+        if getattr(self, 'phase', None) == 'execution' and self._pending_checks():
+            self._calls_since_check += 1
         try:
             result = self._dispatch_tool(name, args)
         except IntegrationError as error:
@@ -357,15 +307,10 @@ class OpenCodeBrowser(BrowserCLI, OpenCodeProcess):
                     raise RuntimeError('工具执行失败；查看本轮框架记录，不重试写入\n' + '\n'.join(hints)) from None
                 error.args = (str(error) + '\n' + '\n'.join(hints),)
             raise
-        if name in {'record_preparation', 'record_check', 'browser_session'}:
-            self._probe_reads = 0
+        if name == 'record_check':
+            self._calls_since_check = 0
+            self._stall_notices.clear()
         hints = self._budget_hints()
-        if name == 'browser_cli' and args['args'] and args['args'][0] in {'get', 'snapshot', 'is', 'network'}:
-            self._probe_reads += 1
-            if self._probe_reads % 10 == 0 and self._pending_checks():
-                hints.append('自上次结果记录或身份调整以来已进行了 %s 次只读探查。预期未出现也可能是真实结果；'
-                             '请依据已有事实及时留证，不为得到预期而穷举 DOM/CSS 或改变原步骤终态。'
-                             '证据不足的预期按未确认 FAIL 记录。' % self._probe_reads)
         return {**result, 'host_hint': '\n'.join(hints)} if hints else result
 
     def _pending_checks(self):
@@ -376,6 +321,14 @@ class OpenCodeBrowser(BrowserCLI, OpenCodeProcess):
         hints = []
         if not self._pending_checks():
             return hints
+        if self.phase == 'execution':
+            for threshold, label in ((6, '强提醒'), (10, '最后提醒')):
+                if self._calls_since_check >= threshold and threshold not in self._stall_notices:
+                    self._stall_notices.add(threshold)
+                    hints.append('%s：自阶段开始或上次有效 record_check 以来，已调用 %s 次工具但未记录新的预期结果。'
+                                 '请停止低收益尝试，立即按已有真实证据调用 record_check；无法确认的预期如实记录未确认 FAIL。'
+                                 '不得为了得到预期而补填输入、改变原步骤终态或虚构结论。'
+                                 % (label, self._calls_since_check))
         record = 'record_preparation' if self.phase == 'preparation' else 'record_check'
         with self._turn_lock:
             turns = self._phase_turns

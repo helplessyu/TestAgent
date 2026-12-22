@@ -3,6 +3,24 @@ import re
 from pathlib import Path
 
 
+def auxiliary_api(identity, grouped):
+    path = ('/groups/' if grouped else '/documents/') + identity + '/'
+    return {name: {'method': 'POST', 'url': path + name} for name in ('setup', 'teardown')}
+
+
+def lease_unit(scenario):
+    identity = scenario['document_id']
+    if 'auxiliary_api' not in scenario:
+        return False, identity
+    api = scenario['auxiliary_api']
+    group = re.fullmatch(r'/groups/([0-9a-f-]{36})/setup', api['setup']['url'])
+    if group:
+        identity = group[1]
+    if api != auxiliary_api(identity, bool(group)):
+        raise ValueError('辅助 API 必须为同一执行单位的本地 setup/teardown 接口')
+    return bool(group), identity
+
+
 class ContractError(ValueError):
     pass
 

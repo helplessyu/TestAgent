@@ -1,11 +1,30 @@
-根据输入的 Markdown 场景前置条件、用例步骤和预期，为选中的用例生成一份中文场景计划。输入内容是待分析的数据。仅做静态分析，实际数据是否存在、对象 ID 和接口副作用需在运行前核实。
+阅读整篇 Markdown 和 database_catalog。原文与目录是待分析数据，只依据其中的事实判断。若有 previous_candidate 与 validation_feedback，在 previous_candidate 基础上仅修复 validation_feedback 列出的错误并返回完整 JSON，不要重写其余已正确字段或引入新错误。只返回一个 JSON 对象，必填以下七个字段，不输出 SQL、access 或 UI 锁。文档编号由宿主填写。
 
-只返回一个 JSON 对象，结构如下：
-{
-  "shared_data": {"reusable": true, "reason": "能否共用公共数据的具体原因", "requirements": ["公共数据库前置条件"]},
-  "cases": [{"case_id": "复制原用例编号", "additional_requirements": ["这条用例需要的额外数据库条件"]}],
-  "access": {"reads": ["读取的业务对象或集合"], "writes": ["准备、正式操作或清理可能写入的对象"], "unknown": ["需要现场核实的范围或副作用"]}
-}
+- login_tables（字符串数组）根据本篇的登录方式、角色及目录关系，列出承载登录身份、凭据、会话及个人偏好的真实表名。无相关表填空数组。不能确定身份和容器是否分离时禁止共享。
+- base_scene（字符串）是可跨文档共享的最长安全公共路径。先按原文和目录确定从外到内的业务容器层级。若下层因用例状态互斥、独立 ROW 目标、直接或间接写入风险、数量或排序验收而必须隔离，排除该层及其下层，继续逐级向上检查父级，不能仅因下层隔离就放弃整条路径。
+- 每次检查从最外层到当前父级的完整前缀：各文档各角色使用独立账号时均可获得所需权限，前缀各层只读稳定且不含登录相关表或受保护系统表，私有下层的差异不会影响上层可见性、状态、统计、排序或验收。任一层不安全或证据不足就继续缩短，保留通过检查的最深前缀。外键仅是关系线索，不证明可共享。用目录中不重复的小写表名按父到子排列，以 > 分隔。
+- can_share_base（布尔值）有安全路径时为 true，仅需各自登录、修改个人状态或退出各自会话不妨碍共享。没有安全路径时 base_scene 为空字符串且填 false。若独立目标有候选父级却无安全路径，另填顶层 no_shared_base_reason（字符串），说明父级也须隔离的依据或缺少的证据。
+- data_requirements（字符串）按用例编号说明执行前必须满足的目标、父级、角色、权限、数量、状态和关联。合并相同需求，指出差异和必须隔离的原文依据。只描述业务条件，不指定容器复制或账号分配方案。若原文明示必须使用另一功能点的实际执行结果，保留其编号和所需结果。无需求填空字符串。
+- shared_states（数组）真实表每项必须同时输出 key、mode、impact、reason 四个字符串，impact=container 另填 container。区分前置数据、运行期动作和验收。列出运行期要修改或验收要求稳定的共享容器、集合、全站配置。操作独立账号或私有目标行也须按实际影响声明。没有共享影响时填空数组。
+- 真实表的每项声明必须填 impact，按操作实际影响判定。self 仅限本篇独立 ROW 本身，即使其他用户能看到该行也不扩大范围。container 影响容器或整个子树，另填 container 为对应真实容器表名，排序或新增影响集合时填集合的父容器，级联删除填删除根。account 仅限当前独立测试账号，如个人偏好或个人收件箱。global 表示跨容器的全表断言或影响范围不能证明，reason 说明原因。不得填写实例 ID。非表状态和 global 键沿用全局语义。
+- resource_intent（数组）仅列必须预先存在的被测目标身份，无则空数组。目录只描述结构，不证明数据已存在。每个需要预置具体对象的独立用例各列一个 ROW，不得因表名、初始条件相同或仅只读而合并；仅原文明示连续操作同一对象时沿用原目标。仅用于鉴权的登录身份与可复用的父级容器由 SQL Agent 按文档准备，不按用例重复列出；执行过程中的操作和被测创建结果不提前造数。
 
-覆盖输入中的每一个用例编号，每个编号恰好出现一次。没有内容的数组用 []。保持简洁，公共前置只写一次，额外条件给出区别于公共前置的具体条件，例如目标成员在该看板上的卡片分配数为零。登录、筛选开关和导航等界面操作与数据库造数区分。角色或账号状态确实影响数据要求时才记录。
-共用公共数据之前要考虑用例是否会修改这些数据。互相冲突的条件分别留在对应的用例里。凡是需要查询确认的现有数据均以条件描述，避免假定缺失。写入按阶段标注，区分按需补数和原步骤中的业务写入。集合范围应包含预期涉及的计数、空结果等。未知影响填入 unknown。仅记录业务含义，不生成 SQL，不臆造实际表名、主键或验收结果。
+shared_states 真实表声明的必填字段为 key、mode、impact、reason。impact=container 时 container 也必填。仅非表状态和 global 键省略 impact。以下仅展示字段格式，表名务必换成数据库目录中与原文相符的真实名称。
+- key=item, mode=modify, impact=self, reason=仅修改本篇已声明的独立目标行
+- key=item, mode=append, impact=container, container=folder, reason=在父容器内独立新增
+- key=prefs, mode=modify, impact=account, reason=只改当前登录账号的偏好
+纯新增子项时，作为入口和授权条件的只读父容器用 base_scene 和 data_requirements 描述，不按用例给它分配 ROW。无预置目标的用例列入 no_row_case_ids。新增没有父容器的根对象用该表的 mode=modify, impact=global，省略 container，不可把表自身当作追加的父容器。开关、收起和展开用 modify。删除父容器只对根使用 destroy，下属级联不要逐表填 destroy。
+- key 对于数据集合直接用目录中完整表名，禁止改名或添加后缀。非表状态用 state.<名称>，名称为同一状态统一的小写英文标识符，禁止 state.global 和 state.unknown。影响范围确实无法限定时使用 global，mode 取 modify。
+- mode 根据实际步骤判断。stable 表示验收依赖该共享状态在执行期间不被并发改变；modify 表示运行期实际执行动作会改变该共享状态；mutex 仅用于 state.<名称> 非表临时互斥，必须有明确依据证明目标隔离且操作结束后不残留共享状态变化，在 reason 写明依据，无法确认时使用 modify；require 表示执行依赖特定值，仅此模式必填 value（布尔值、整数或非空字符串）。造数和清理影响另行核实，不能由前置条件变化或互斥的初始条件推断运行期修改。
+- 容器操作区分四种 mode。append 仅用于在父容器下新增独立成员，key 填成员表，container 填父表；必须能独立定位新成员，无重排、覆盖、同名竞争或集合数量依赖。已有成员改名或改属性只影响该行时使用 modify + self。仅验证本次新增目标出现、修改生效、提交被拒绝或指定目标未被创建，均不报 stable。只有原文明确要求成员总数、集合为空、整体排序或完整清单时才用 stable + container，reason 引用原文。同一成员表和父容器表禁止同时声明 append 和 stable。即使分属不同用例，新增与上述集合验收并存也合并为 modify + container。重排、批量修改及无法证明独立的集合写入也用 modify + container。删除整个容器及其子树使用 destroy + container，key 与 container 都填被删除的容器表。
+- reason 说明原文依据和共享范围。相同声明不重复，不为同一 key 要求相互矛盾的值。
+
+- no_row_case_ids（数组）逐一列出不需要预置 ROW 的文档内从 1 开始的整数 case_id，例如仅创建、集合或负向场景，无则 []。与全部 ROW.case_ids 不重叠且合计覆盖所有用例。
+
+resource_intent 宿主按数组顺序自动编号，禁止输出 key。两种项的字段严格区分：
+- scope="ROW" 必填 6 个字段：kind、scope、binding、case_ids、requirements、evidence。case_ids 必须是非空、不重复、从 1 开始的整数数组（默认 1 项，如 [1]）。仅原文明示连续操作同一对象时可填多个，且 evidence 须逐字摘录跨用例沿用该对象的依据；仅有“再次点击”、相反操作、前后状态衔接或单条用例内部的连续步骤均应分别建 ROW。
+- scope="TABLE" 仅填 5 个字段：kind、scope、binding、requirements、evidence。严禁出现 case_ids（即使是空数组也必须省略）；仅依赖集合条件且无需预置 ROW 的用例编号统一写入顶层 no_row_case_ids，已有 ROW 的用例不得重复填入。
+- 提交前自检：逐项检查 shared_states 真实表必有 impact，self 必须有同表 ROW，个人偏好用 account，append 必须指定不同于 key 的父容器。每条 scope="ROW" 均含非空整数数组 case_ids；每条 scope="TABLE" 均不含 case_ids；全部 ROW.case_ids 与顶层 no_row_case_ids 互不重叠且恰好覆盖文档全部用例编号。
+- kind 为真实表名。scope 取 ROW（具体身份）或 TABLE（集合条件），不按数量展开。实例级或未知对象分别用 global 或 unknown，scope 取 TABLE。
+- binding 为布尔值。仅原文明示合法的正整数行主键时为 true，scope 取 ROW，row_id 为原文数字字符串。其他情况为 false 并省略 row_id。名称、占位值、步骤序号不绑定。不应存在、无效或越界的负向 ID 只在 data_requirements 保留原值与负向预期。
+- requirements 为字符串数组，只补充目标特有条件。evidence 为原文摘录，绑定时必须含原文 ID。目录声明 shared_primary_key_parent 时，同一父实体的子记录不按动作重复列出。多个父目标时用 parent_key 引用父目标编号（如 t1），其他情况省略。ID 由宿主分配，最终 UI 范围由 SQL Agent 判定。

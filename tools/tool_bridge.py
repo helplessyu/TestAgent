@@ -7,6 +7,10 @@ from contextvars import copy_context
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 
+class LoopbackHTTPServer(HTTPServer):
+    request_queue_size = 64
+
+
 class LoopbackToolBridge:
     def __init__(self, callback):
         self.callback = callback
@@ -50,7 +54,7 @@ class LoopbackToolBridge:
                 except OSError:
                     pass  # Caller may time out; registered writes still need cleanup.
 
-        self.server = HTTPServer(('127.0.0.1', 0), Handler)
+        self.server = LoopbackHTTPServer(('127.0.0.1', 0), Handler)
         self.server.timeout = 0.1
         self.url = f'http://127.0.0.1:{self.server.server_port}{self.endpoint}'
         context = copy_context()

@@ -9,6 +9,7 @@ from runtime.case_pages import validate_case_page
 from tools.browser_cli import BrowserCLI
 from tools.browser_session import BrowserSession
 from tools.browser_evidence import AgentBrowserEvidence
+from adapters import get_platform
 
 
 class PlanningBrowserProbe(BrowserCLI):
@@ -43,7 +44,7 @@ class PlanningBrowserProbe(BrowserCLI):
         else:
             if self.tools is None:
                 base = self.environment.ensure()['app']['baseUrl'].rstrip('/')
-                target = base + '/boards/' + self.board_target['board_id'] if self.board_target else base
+                target = get_platform(self.environment).probe_page_target(self.environment, self.board_target)
                 validate_case_page(self.environment, self.context, target, base)
                 self.tools = BrowserSession(self.environment)
                 self.tools.start(self.context, self.budget, self.deadline)

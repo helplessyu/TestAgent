@@ -1,11 +1,10 @@
 """agent-browser 会话、现场证据及进程收尾；动作协议由执行器提供。"""
 import json
+from datetime import datetime, timedelta, timezone
 import shutil
 import time
 from urllib.parse import urlsplit
 
-from runtime.debug_trace import debug_event  # DEBUG_TRACE
-from runtime.metrics import timestamp
 from runtime.state_store import write_json
 from exceptions import IntegrationError
 from tools.browser_evidence import AgentBrowserEvidence, BrowserCommandError
@@ -56,8 +55,8 @@ class BrowserSession:
 
     def _identities(self):
         if self.identities is None:
-            from runtime.case_identity import CaseIdentity
-            self.identities = CaseIdentity(self.environment, self.context)
+            from adapters import get_platform
+            self.identities = get_platform(self.environment).create_identity(self.environment, self.context)
         return self.identities
 
     def status(self):
@@ -76,9 +75,6 @@ class BrowserSession:
     def _abort(self, reason):
         self.failure = reason
         self._save_state('ABORTED')
-        debug_event('browser.abort', '浏览器会话不可继续，终止当前阶段',
-                    {'session': self.browser.session, 'reason': reason}, status='FAIL',
-                    source='tools/browser_session.py · _abort')
         self._require_active()
 
     def ensure_browser(self):
@@ -104,8 +100,6 @@ class BrowserSession:
                 if time.monotonic() >= self.deadline:
                     self._abort('INITIALIZATION_DEADLINE_EXHAUSTED')
                 self._new_browser()
-                debug_event('browser.recovery', '旧会话已停止，使用新会话重试初始化一次',
-                            {'session': self.browser.session}, source='tools/browser_session.py · ensure_browser')
             else:
                 self.initialized = True
                 self._save_state('READY')
@@ -201,9 +195,6 @@ class BrowserSession:
                             fallback_errors=errors)
         record = {'url': url, 'snapshot': raw, 'action_result': self.last_action, **fallback}
         path.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding='utf-8')
-        debug_event('observation', '页面观察 #%d' % self.counter,
-                    {**record, 'snapshot_total_chars': len(raw), 'evidence_refs': [str(path.resolve()), str(screenshot)]},
-                    source='tools/browser_session.py · observe')  # DEBUG_TRACE
         display = raw
         if not full and len(raw) > self.config.snapshot_chars:
             marker = '\n...[快照中部省略；完整内容保存在本轮文本证据中]...\n'
@@ -236,10 +227,7 @@ class BrowserSession:
                     'worker_stopped': stopped, 'cleanup_status': 'CLEAN' if stopped and not errors else 'DIRTY',
                     'cleanup_scope': 'browser_process_and_proxy',
                     'data_rollback': 'NOT_PERFORMED_DIRECT_MODE',
-                    'errors': errors, 'ended_at': timestamp()}, context.evidence_dir / 'browser-cleanup.json')
-        debug_event('ui.close', '浏览器停止结果（直接测试，不恢复数据库）',
-                    {'worker_stopped': stopped, 'errors': errors},
-                    status='PASS' if stopped and not errors else 'FAIL', source='tools/browser_session.py · close')  # DEBUG_TRACE
+                    'errors': errors, 'ended_at': datetime.now(timezone(timedelta(hours=8))).isoformat(timespec='milliseconds')}, context.evidence_dir / 'browser-cleanup.json')
 
     def stop(self, context):
         path = context.evidence_dir / 'browser-cleanup.json'
@@ -251,4 +239,3 @@ class BrowserSession:
 
     def release(self, context):
         self.environment.resources.release(context)
-

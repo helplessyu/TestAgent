@@ -1,4 +1,4 @@
-"""Run a fresh OpenCode SQL-skill session; execution stays in DirectDataAgent."""
+"""Plan candidate SQL in a fresh OpenCode session; the private service executes it."""
 import copy
 import hashlib
 import json
@@ -21,7 +21,10 @@ from tools.opencode_tool_bridge import OpenCodeToolBridge
 from tools.chat2db_cli import Chat2DBCLI
 from tools.api_probe import APIProbe
 from tools.planning_browser import PlanningBrowserProbe
-from tools.planning_prompt import planning_prompt
+from tools.planning_prompt import load_prompt, planning_prompt
+
+
+PLANNING_TOOL_CALL_LIMIT = 64
 
 
 SKILL_PATH = Path('.opencode/skills/chat2db-cli')
@@ -29,27 +32,27 @@ PROJECT_SKILL = (Path(__file__).resolve().parents[1] / SKILL_PATH).resolve()
 
 
 class OpenCodeSQLGenerator(OpenCodeProcess):
-    def __init__(self, config=None, environment=None):
+    def __init__(self, config=None, environment=None, *, temporary_probes=False):
         self.config = config if config is not None else load_opencode_config()
         self.environment = environment
+        self.temporary_probes = temporary_probes
+        self.probe_scope = None
+        self.group_members = ()
         self.plans = {}
         self._abort_event = threading.Event()
 
     def _run(self, prompt, directory):
         directory = directory.resolve()
-        permission = {'*': 'deny', 'skill': {'*': 'deny', 'chat2db-cli': 'allow'},
+        permission = {'*': 'deny', 'doom_loop': 'allow', 'skill': {'*': 'deny', 'chat2db-cli': 'allow'},
                       'chat2db_cli': 'allow', 'api-probe': 'allow',
                       'read': 'deny', 'external_directory': 'deny'}
         if getattr(self, 'browser_enabled', False):
-            permission['doom_loop'] = 'allow'
             permission['skill']['agent-browser'] = 'allow'
             permission['browser_cli'] = 'allow'
         config = {'permission': permission, 'share': 'disabled', 'autoupdate': False,
                   'agent': {'sql-generator': {'mode': 'primary', 'steps': 24 - getattr(self, 'model_steps', 0),
                     'description': 'Explore database and application evidence, then generate a paired SQL candidate.',
-                    'prompt': '【禁止行为】不读源码、不列目录、不搜索文件；只使用上下文和获准工具的事实。'
-                              '先加载项目 chat2db-cli 技能，自主探查并返回 SQL 候选，不执行 SQL 或更改运行配置。'
-                              '收到 PROBE_UNCERTAIN 后停止所有工具调用，立即返回 status=FAIL 和具体原因。',
+                    'prompt': load_prompt('sql_agent.txt'),
                     'permission': permission}}}
         extra = {}
         if getattr(self, 'bridge', None):
@@ -83,7 +86,8 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
             self.browser_skill_sha256 = hashlib.sha256(browser_source.read_bytes()).hexdigest()
         return provenance
 
-    def prepare(self, request, context, *, board_target=None):
+    def prepare(self, request, context, *, board_target=None, id_allocator=None, group_members=()):
+        self.group_members = group_members
         self._abort_event.clear()
         self._abort_cause = None
         started = time.monotonic()
@@ -92,8 +96,12 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
         self.planning_context = context
         target_config = getattr(self.environment, 'chat2db_config', None)
         self.cli = Chat2DBCLI(config=target_config, environment=self.environment, board_target=board_target,
-                             resource_plan=context.resource_plan, context=context)
+                             context=context, id_allocator=id_allocator)
         self.probe = APIProbe(self.environment, context)
+        self.probe_scope = None
+        if self.temporary_probes:
+            from tools.planning_probe_scope import PlanningProbeScope
+            self.probe_scope = PlanningProbeScope(self.environment, context, self.root_directory / 'probe-data')
         self.browser_probe, self.bridge = None, None
         self.browser_used, self.browser_skill_loaded, self.callbacks_stopped = False, False, True
         self.tool_calls, self.model_steps, self.tool_evidence, self.phase_events, self.stage_records = 0, 0, [], [], []
@@ -103,12 +111,15 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
                 directory = self.root_directory / 'browser' if self.browser_enabled else self.root_directory
                 provenance = self._stage_directory(directory)
                 if self.browser_enabled:
-                    self.browser_probe = PlanningBrowserProbe(self.environment, context, self.root_directory / 'browser-probe',
-                                                              self.deadline, board_target=board_target)
+                    probe_context = self.probe_scope.context if self.probe_scope and self.probe_scope.target else context
+                    probe_target = self.probe_scope.target if self.probe_scope and self.probe_scope.target else board_target
+                    self.browser_probe = PlanningBrowserProbe(self.environment, probe_context,
+                        self.root_directory / 'browser-probe', self.deadline, board_target=probe_target)
                 prompt = planning_prompt(request, context,
                     {'data_source_id': self.cli.config.data_source_id, 'database': self.cli.config.database_name,
                      'schema': self.cli.config.schema_name}, board_target,
-                    browser_enabled=self.browser_enabled, evidence=self.tool_evidence, missing=missing)
+                    browser_enabled=self.browser_enabled, evidence=self.tool_evidence, missing=missing,
+                    temporary_probes=self.temporary_probes)
                 plan = self._run_stage(prompt, directory, provenance)
                 if self.probe.unsettled and plan['status'] != 'FAIL':
                     raise IntegrationError('API probe', 'UNSETTLED_WRITE')
@@ -125,8 +136,12 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
             write_json(plan, self.root_directory / 'plan.json')
             status = plan['status']
             return PreparedData(reference)
-        except (ValueError, KeyError, TypeError, AttributeError):
-            raise IntegrationError('OpenCode', 'INVALID_OUTPUT') from None
+        except Exception as error:
+            if self.probe_scope is not None:
+                self.probe_scope.record['planning_error'] = str(error)
+            if isinstance(error, (ValueError, KeyError, TypeError, AttributeError)):
+                raise IntegrationError('OpenCode', 'INVALID_OUTPUT') from None
+            raise
         finally:
             stopped = self.callbacks_stopped
             try:
@@ -140,14 +155,28 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
                            context.evidence_dir / 'planning-browser.json')
             if not stopped or not browser_stopped:
                 status = 'FAIL'
+            probe_error = None
+            if self.probe_scope is not None:
+                try:
+                    self.probe_scope.close(stopped=bool(stopped and browser_stopped))
+                except Exception as error:
+                    probe_error, status = error, 'FAIL'
+                if 'plan' in locals():
+                    if probe_error is not None:
+                        plan.update(status='FAIL', reason='临时探查未确认安全收尾：' + str(probe_error))
+                    plan['probe_scope'] = dict(self.probe_scope.record)
+                    write_json(plan, self.root_directory / 'plan.json')
             write_json(self.phase_events, self.root_directory / 'events.json')
             write_json({'status': status, 'duration_seconds': round(time.monotonic() - started, 3),
+                        'tool_calls': self.tool_calls, 'model_steps': self.model_steps,
                         'model': self.config.model or 'OpenCode configured default', 'stages': self.stage_records},
                        self.root_directory / 'execution.json')
             if not stopped:
                 raise IntegrationError('OpenCode', 'TOOL_STOP_NOT_CONFIRMED')
             if not browser_stopped:
                 raise IntegrationError('OpenCode', 'BROWSER_STOP_NOT_CONFIRMED')
+            if probe_error is not None:
+                raise probe_error
 
     @staticmethod
     def _public_events(stdout, *, partial=False):
@@ -166,24 +195,30 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
                     raise
         return events
 
+    @property
+    def timeout_code(self):
+        return 'PLANNING_TIMEOUT' if self.group_members else super().timeout_code
+
     def _run_stage(self, prompt, directory, provenance):
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
-            raise IntegrationError('OpenCode', 'TIMEOUT_OR_CANCELLED')
+            raise IntegrationError('OpenCode', self.timeout_code)
         if self.model_steps >= 24:
             raise IntegrationError('OpenCode', 'PLANNING_STEPS_EXHAUSTED')
         original_config, events, stdout, stderr = self.config, [], '', ''
         self.config = replace(self.config, timeout=remaining)
-        started, completed, status = time.monotonic(), False, 'FAIL'
+        started, status = time.monotonic(), 'FAIL'
         try:
             self.bridge = OpenCodeToolBridge(self._dispatch)
             self.callbacks_stopped = False
             stdout, stderr, code = self._run(prompt, directory)
-            events = self._public_events(stdout)
+            if (code or not stdout.strip()) and ('doom_loop' in stderr.lower() or 'doom_loop' in stdout.lower()):
+                raise IntegrationError('OpenCode', 'DOOM_LOOP')
             if code:
                 raise IntegrationError('OpenCode', 'PROCESS_FAILED')
+            events = self._public_events(stdout)
             plan = self._parse_events(events, directory)
-            status, completed = plan['status'], True
+            status = plan['status']
             provenance['loaded'] = True
             return plan
         except IntegrationError as error:
@@ -196,7 +231,6 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
                 events = self._public_events(stdout, partial=True)
             self.phase_events.extend(events)
             self.model_steps += sum(event['type'] == 'step_start' for event in events)
-            self._record_usage(events, failed=not completed or not self.callbacks_stopped)
             write_json(events, directory / 'events.json')
             write_json(provenance, directory / 'skill-provenance.json')
             record = {'phase': 'browser' if self.browser_enabled else 'database', 'status': status,
@@ -218,7 +252,8 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
         for event in events:
             kind, part = event.get('type'), event.get('part', {})
             if kind == 'error':
-                raise IntegrationError('OpenCode', 'MODEL_ERROR')
+                failure = 'DOOM_LOOP' if 'doom_loop' in str(event).lower() else 'MODEL_ERROR'
+                raise IntegrationError('OpenCode', failure)
             identity = event.get('sessionID')
             if not isinstance(identity, str) or not identity or (session is not None and session != identity):
                 raise IntegrationError('OpenCode', 'SESSION_CHANGED')
@@ -235,6 +270,8 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
                 raise IntegrationError('OpenCode', 'INVALID_EVENT_ORDER')
             elif kind == 'tool_use':
                 state = part.get('state', {})
+                if 'doom_loop' in str(state.get('error', '')).lower():
+                    raise IntegrationError('OpenCode', 'DOOM_LOOP')
                 metadata = state.get('metadata', {})
                 tool = part.get('tool')
                 browser_tool = tool == 'browser_cli' or (
@@ -257,6 +294,8 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
                                 and isinstance(state.get('error'), str) and state['error']):
                             raise
                     else:
+                        if state.get('status') == 'error' and state.get('error') == 'CLI planning budget exhausted':
+                            raise IntegrationError('OpenCode', 'PLANNING_TOOL_BUDGET_EXHAUSTED')
                         recoverable_browser_error = (tool == 'browser_cli' and state.get('status') == 'error'
                             and not state.get('output') and isinstance(state.get('error'), str) and state['error'])
                         if recoverable_browser_error:
@@ -315,11 +354,13 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
         answer = ''.join(text).strip()
         if not answer:
             raise PlanningOutputError('INCOMPLETE_OUTPUT', '正常结束的答复为空，请返回单个完整的方案 JSON 对象。')
-        return self._parse_answer(answer)
+        return self._parse_answer(answer, group_members=self.group_members)
 
     @staticmethod
-    def _parse_answer(answer):
+    def _parse_answer(answer, *, group_members=()):
         """Only errors inside the completed answer boundary may request model revision."""
+        if '{' not in answer and '达到最大步数' in answer:
+            raise IntegrationError('OpenCode', 'PLANNING_STEPS_EXHAUSTED')
         raw = repair_json(answer, return_objects=True)
         if not isinstance(raw, dict):
             raise PlanningOutputError('INVALID_DATA_PLAN', '最终答复必须是单个方案 JSON 对象。')
@@ -348,14 +389,26 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
                 raise PlanningOutputError('INVALID_DATA_PLAN', 'NEED_BROWSER 需要非空 reason、missing_fact、browser_goal 和已查表名数组 inspected_tables。')
             return {key: raw[key] for key in ('status', 'reason', 'missing_fact', 'browser_goal', 'inspected_tables')}
         if raw.get('status') == 'READY' and (type(raw.get('expectedSetupRows')) is not int
-                                           or raw['expectedSetupRows'] < 1):
-            raise PlanningOutputError('INVALID_DATA_PLAN', 'expectedSetupRows 必须是大于等于 1 的整数，等于全部新增行数。')
+                                           or raw['expectedSetupRows'] < 0):
+            raise PlanningOutputError('INVALID_DATA_PLAN', 'expectedSetupRows 必须是非负整数；0 仅用于带 uiAccess 的空 SQL 配对。')
         try:
-            plan = parse_data_plan(json.dumps(raw, allow_nan=False))
+            plan = parse_data_plan(json.dumps(raw, allow_nan=False), group_members=group_members)
             return plan
         except (IntegrationError, ValueError, TypeError):
             raise PlanningOutputError('INVALID_DATA_PLAN', '方案字段契约不合法：status 为 READY/FAIL，reason 非空；'
-                                      'READY 需要非空 setupSql/teardownSql、字符串 dataSummary 和对象 testData。') from None
+                                      'READY 需要配套 SQL；带 uiAccess 的无需造数方案允许空 SQL 和行数 0。') from None
+
+    def _ensure_probe_scope(self):
+        if self.probe_scope is None:
+            return
+        if self.probe_scope.target is None:
+            self.probe_scope.start()
+            self.probe = APIProbe(self.environment, self.probe_scope.context)
+            self.cli.context = self.probe_scope.context
+            self.cli.board_target = self.probe_scope.target
+        if self.browser_probe is not None:
+            self.browser_probe.context = replace(self.probe_scope.context, evidence_dir=self.browser_probe.directory)
+            self.browser_probe.board_target = self.probe_scope.target
 
     def _dispatch(self, name, args):
         if self.probe.unsettled:
@@ -367,9 +420,20 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
         if (not isinstance(args, dict) or name not in {'chat2db_cli', 'api-probe', 'browser_cli'}
                 or (name in {'chat2db_cli', 'browser_cli'} and set(args) != {'args'})):
             raise ValueError('Only chat2db_cli(args), api-probe and browser_cli(args) are supported')
-        self.tool_calls += 1
-        if self.tool_calls > 40:
+        if self.tool_calls >= PLANNING_TOOL_CALL_LIMIT:
             raise ValueError('CLI planning budget exhausted')
+        self.tool_calls += 1
+        if name == 'api-probe':
+            self.probe.validate(args)
+            if args['action'] != 'catalog':
+                self._ensure_probe_scope()
+        elif name == 'chat2db_cli':
+            if self.probe_scope is not None:
+                self.cli.validate(args['args'])
+            if args['args'] and args['args'][0] in {'board-list', 'test-user', 'reference-ids'}:
+                self._ensure_probe_scope()
+        elif args['args'] not in (['skills', 'get', 'core'], ['skills', 'get', 'core', '--full']):
+            self._ensure_probe_scope()
         if name == 'browser_cli':
             self.browser_used = True
             write_json({'run_id': self.planning_context.run_id, 'case_id': self.planning_context.case_id,
@@ -383,8 +447,6 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
                     self._abort_event.set()
                 raise
         else:
-            if name == 'api-probe':
-                self.probe.validate(args)
             result = self.cli.run(args['args']) if name == 'chat2db_cli' else self.probe.run(args)
         self.tool_evidence.append({'tool': name, 'arguments': args, 'result': result})
         return result

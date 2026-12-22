@@ -2,14 +2,13 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from config import OpenCodeConfig
 from exceptions import IntegrationError, PlanningOutputError
-from runtime.metrics import collect_metrics
 from schemas import RunContext
 from tests.test_opencode_sql import events
-from tools.opencode_sql import OpenCodeSQLGenerator
+from tools.opencode_sql import OpenCodeSQLGenerator, PLANNING_TOOL_CALL_LIMIT
 
 
 def need_browser(**changes):
@@ -29,7 +28,7 @@ class PlanningEscalationTests(unittest.TestCase):
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.context = RunContext('11111111-1111-4111-8111-111111111111', 'case#1', Path(self.tmp.name))
-        self.generator = OpenCodeSQLGenerator(OpenCodeConfig())
+        self.generator = OpenCodeSQLGenerator(OpenCodeConfig(timeout=180))
 
     def test_first_stage_has_no_browser_files_or_dispatch(self):
         def run(prompt, directory):
@@ -42,6 +41,14 @@ class PlanningEscalationTests(unittest.TestCase):
                 patch.object(self.generator, '_run', side_effect=run):
             self.generator.prepare('case input', self.context)
         browser.assert_not_called()
+
+    def test_database_stage_allows_doom_loop_without_browser(self):
+        with patch.object(self.generator, '_execute', return_value=('', '', 0)) as execute:
+            self.generator._run('database stage', Path(self.tmp.name))
+        permission = execute.call_args.args[2]
+        self.assertEqual(permission['doom_loop'], 'allow')
+        self.assertEqual(permission['*'], 'deny')
+        self.assertNotIn('browser_cli', permission)
 
     def test_browser_stage_allows_doom_loop_while_keeping_default_deny(self):
         self.generator.browser_enabled = True
@@ -72,14 +79,12 @@ class PlanningEscalationTests(unittest.TestCase):
             self.assertEqual(self.generator.tool_calls, 1)
             self.assertAlmostEqual(self.generator.config.timeout, 150.0)
             return reply({'status': 'FAIL', 'reason': '页面也未提供分页依据'}, directory)
-        with patch('tools.opencode_sql.time.monotonic', side_effect=lambda: clock[0]), \
-                patch.object(self.generator, '_run', side_effect=run), collect_metrics() as metrics:
+        with patch('tools.opencode_sql.time.monotonic', side_effect=lambda: clock[0]), patch.object(self.generator, '_run', side_effect=run):
             result = self.generator.describe(self.generator.prepare('case input', self.context))
         self.assertEqual(len(calls), 2)
         self.assertIs(probes[0], probes[1])
         self.assertEqual(result['status'], 'FAIL')
         self.assertEqual(self.generator.config.timeout, 180)
-        self.assertEqual(metrics.snapshot()['model_usage']['requests'], 4)
 
     def test_uninspected_table_cannot_trigger_upgrade(self):
         with patch.object(self.generator, '_run', side_effect=lambda p, d: reply(need_browser(), d)) as run:
@@ -102,6 +107,10 @@ class PlanningEscalationTests(unittest.TestCase):
         self.assertEqual(mocked.call_count, 2)
 
     def test_unsettled_probe_cannot_upgrade(self):
+        from adapters import load_platform
+        from unittest.mock import Mock
+        self.generator.environment = Mock(chat2db_config=None)
+        self.generator.environment.platform = load_platform('4gaboards')
         def run(prompt, directory):
             self.generator.cli.inspected_tables.add('action')
             self.generator.probe.record['requests'].append({'status': 'UNCERTAIN'})
@@ -115,7 +124,7 @@ class PlanningEscalationTests(unittest.TestCase):
         def run(prompt, directory):
             if not self.generator.browser_enabled:
                 self.generator.cli.inspected_tables.add('action')
-                self.generator.tool_calls = 40
+                self.generator.tool_calls = PLANNING_TOOL_CALL_LIMIT
                 return reply(need_browser(), directory)
             with self.assertRaisesRegex(ValueError, 'budget exhausted'):
                 self.generator._dispatch('chat2db_cli', {'args': ['db', 'tables']})

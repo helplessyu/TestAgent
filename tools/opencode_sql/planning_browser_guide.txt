@@ -1,8 +1,8 @@
 规划浏览器只为补足 SQL 所需的数量、枚举或配置阈值，不能用于确认前端提示、跳转或样式。仅操作本用例目标，不执行被测写入；会话、登录、Cookie 和代理均由宿主管理。
 浏览器工具调用格式：browser_cli({"args":[命令及参数]})。
-- 导航：open /boards/<本用例ID>；导航后重新获取元素引用。
-- 观察：snapshot -i（交互元素）、snapshot -c（紧凑文本）、get text <引用或选择器>。快照未体现分页控件、禁用状态或配置项时，按缺口用 get attr <目标> <属性>（如 class、disabled、aria-disabled）或 get html <局部容器> 核查，避免读取整页 HTML；配合单条网络请求详情确认事实。HTML 正文最多返回 6000 字符并受观察预算限制，完整原文留在 evidence_ref；truncated=true 时缩小选择器继续查证，不能据截断片段判定目标不存在，证据路径不授予文件读取权限。
-- 只为显示依据展开页面：click <引用>、scroll down 500、wait --text <文本>、wait --url <模式>；状态变化后重新 snapshot，引用如 @e1 不可盲目复用。
+- 导航：open <授权的站内路径>；导航后重新获取元素引用。
+- 观察：snapshot -i（交互元素）、snapshot -c（紧凑文本）、get text <引用或选择器>。快照未体现分页控件、禁用状态或配置项时，按缺口用 get attr <目标> <属性>或 get html <局部容器> 核查，避免读取整页 HTML；配合单条网络请求详情确认事实。HTML 正文最多返回 6000 字符并受观察预算限制，完整原文留在 evidence_ref；truncated=true 时缩小选择器继续查证，不能据截断片段判定目标不存在，证据路径不授予文件读取权限。
+- 只为显示依据展开页面：click <引用>、scroll <方向> <像素数>、wait --text <文本>、wait --url <模式>；状态变化后重新 snapshot，不复用旧引用。
 - 网络列表：network requests，可带 --filter <URL片段>；只返回 requestId/method/status/url/resourceType。完整原文保存在 evidence_ref。详情：network request <requestId>，返回完整请求响应。
 - 截图：screenshot，只作留证；不能把当前显示条数当分页上限，应找实际配置、请求响应或分页行为。
 - 禁止任意脚本、网络拦截/模拟、外部站点、认证存储读取及业务写入。所有命令必须符合宿主参数校验。

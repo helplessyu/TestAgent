@@ -1,13 +1,11 @@
 [project]
 name = "scenario-e2e"
 version = "0.1.0"
-description = "LangGraph E2E workflow with a scenario evaluation module and two agents for original Markdown test cases"
+description = "Sequential E2E preprocessing, private resource APIs and browser dispatch"
 requires-python = ">=3.10"
 dependencies = [
     "bcrypt==5.0.0",
     "json-repair==0.64.2",
-    "langgraph==1.2.18",
-    "typing-extensions==4.16.0",
 ]
 
 [tool.uv]

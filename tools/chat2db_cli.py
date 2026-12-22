@@ -5,18 +5,20 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from adapters import get_platform
 from config import _settings, load_chat2db_config
 from exceptions import IntegrationError, IntegrationNotConfigured
+from tools.planning_ids import MAX_IDS_PER_REQUEST
 
 
 class Chat2DBCLI:
-    def __init__(self, config=None, executable=None, environment=None, board_target=None, resource_plan=None,
-                 *, context=None, schema_mode=None):
+    def __init__(self, config=None, executable=None, environment=None, board_target=None,
+                 *, context=None, schema_mode=None, id_allocator=None):
         self.config = config if config is not None else load_chat2db_config()
         self.environment = environment
         self.board_target = board_target
-        self.resource_plan = resource_plan
         self.context = context
+        self.id_allocator = id_allocator
         self.schema_mode = schema_mode if schema_mode is not None else _settings().get('CHAT2DB_SCHEMA_MODE', 'enriched')
         if self.schema_mode not in {'basic', 'enriched'}:
             raise ValueError('CHAT2DB_SCHEMA_MODE must be basic or enriched')
@@ -27,9 +29,24 @@ class Chat2DBCLI:
 
     def validate(self, args):
         if (not isinstance(args, list) or not 1 <= len(args) <= 30
-                or any(not isinstance(arg, str) or not arg or len(arg) > 1000 for arg in args)):
+                or any(not isinstance(arg, str) or not arg or len(arg) > (64000 if i == 2 and args[0] == "revise-targets" else 1000)
+                       for i, arg in enumerate(args))):
             raise ValueError('Expected Chat2DB CLI arguments only')
         if self.environment is not None:
+            if args[0] == 'revise-targets':
+                if len(args) == 5 and args[-1] == '--json' and self.id_allocator is not None:
+                    return args
+                raise ValueError('revise-targets <document_id> <完整目标 JSON 数组> <reason> --json')
+            if args[0] == 'split-shared':
+                if len(args) == 5 and args[-1] == '--json' and getattr(self.id_allocator, 'group', None) is not None:
+                    return args
+                raise ValueError('仅组级规划支持 split-shared <document_id> <table> <reason> --json')
+            if args[0] == 'allocate-ids':
+                if (self.id_allocator is not None and len(args) == 4 and args[3] == '--json'
+                        and args[1] in self.inspected_tables and args[2].isdigit()
+                        and 1 <= int(args[2]) <= MAX_IDS_PER_REQUEST):
+                    return args
+                raise ValueError(f'先用 db table 核实表，再调用 allocate-ids <table> <1..{MAX_IDS_PER_REQUEST}> --json；仅文档预处理支持')
             if args in (['test-user', '--json'], ['board-list', '--json']):
                 return args
             if args[0] == 'reference-ids':
@@ -92,6 +109,14 @@ class Chat2DBCLI:
 
     def run(self, args):
         self.validate(args)
+        if args[0] == 'revise-targets':
+            return {'ok': True, 'source': 'host-id-allocator',
+                    'data': self.id_allocator.revise_targets(args[1], json.loads(args[2]), args[3])}
+        if args[0] == 'split-shared':
+            return {'ok': True, 'source': 'host-id-allocator', 'data': self.id_allocator.split_shared(*args[1:4])}
+        if args[0] == 'allocate-ids':
+            return {'ok': True, 'source': 'host-id-allocator',
+                    'data': self.id_allocator.allocate(args[1], int(args[2]))}
         if self.environment is not None and args[-1] != '--help':
             if args[:2] in (['db', 'databases'], ['db', 'schemas']):
                 return {'ok': False, 'error': {'code': 'USE_CONFIGURED_TARGET'}}
@@ -151,11 +176,11 @@ class Chat2DBCLI:
                     for field in ('base_url', 'data_source_id', 'database_name', 'schema_name')):
                 return {'ok': False, 'error': {'code': 'CHAT2DB_TARGET_MISMATCH'}}
             if args[0] == 'test-user':
-                data = env.test_user_context(resource_plan=self.resource_plan)
+                data = env.test_user_context()
             elif args[0] == 'board-list':
                 data = self.board_target
             elif args[0] == 'reference-ids':
-                data = env.reference_ids(args[1], resource_plan=self.resource_plan, context=self.context)
+                data = env.reference_ids(args[1], context=self.context)
             elif args[1] == 'tables':
                 data = env.table_names()
             else:
@@ -167,14 +192,17 @@ class Chat2DBCLI:
                     data = {**data, 'foreign_keys': env.foreign_keys(table),
                         'creation_rule': 'Before generating INSERTs, inspect target tables and required referenced tables with db table. '
                         'Create missing parents first in the same SQL candidate, then reference their new IDs. '
-                        'Only parents already created by this case may be reused; old or other-case data is not a prerequisite. '
-                        'Use column nullability/defaults and the original case to determine which relationships are needed.'}
+                        'Only parents already created by this case may be reused, except existing records in '
+                        'readonly_reference_tables whose write protection and existence the host verifies. '
+                        'Never write or clean these shared parents. '
+                        'Use column nullability/defaults and the original case to determine which relationships are needed.',
+                        'readonly_reference_tables': sorted(get_platform(env).readonly_reference_tables)}
                 if self.schema_mode == 'enriched':
                     sample_filter = ((args[args.index('--sample-column') + 1], args[args.index('--sample-value') + 1])
                                      if '--sample-column' in args else None)
                     if sample_filter and sample_filter[0] not in {column['name'] for column in data['columns']}:
                         return {'ok': False, 'error': {'code': 'UNKNOWN_SAMPLE_COLUMN'}}
-                    data = {**data, **env.table_enrichment(table, data, resource_plan=self.resource_plan,
+                    data = {**data, **env.table_enrichment(table, data,
                                                          context=self.context, sample_filter=sample_filter)}
                 self.inspected_tables.add(table)
                 data = self._compact_columns(data)

@@ -1,7 +1,7 @@
 import { tool } from "@opencode-ai/plugin";
 
 export default tool({
-  description: "Optional normal-API format probe. catalog optionally takes resource=card/list to return only that directory; omit resource for all. create uses parent list/board id; update/delete use target id; values follows catalog. Returns target identity and new records with format fields (type/scope/data) inline; observe(table,id) fetches optional detail. Parameter errors include valid call examples. Probe data remains until case cleanup: include it in scenario counts. PROBE_UNCERTAIN: stop all tools and immediately return {status:'FAIL',reason:'...'}.",
+  description: "Optional normal-API format probe. catalog optionally takes resource=card/list to return only that directory; omit resource for all. create uses parent list/board id; update/delete use target id; values follows catalog. Returns target identity and new records with format fields (type/scope/data) inline; observe(table,id) fetches optional detail. Use current-case IDs and follow the planning phase rules for probe lifetime and counts. PROBE_UNCERTAIN: stop all tools and return status FAIL with the observed reason.",
   args: {
     action: tool.schema.enum(["catalog", "create", "update", "delete", "observe"]),
     resource: tool.schema.enum(["card", "list"]).optional(),

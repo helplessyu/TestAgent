@@ -1,3 +1,4 @@
+from tests.support import cleanup_sql
 import json
 import unittest
 from pathlib import Path
@@ -7,13 +8,9 @@ from unittest.mock import Mock, patch
 from schemas import RunContext
 from tools.data_control import DataControl
 from tools.direct_environment import DirectEnvironment
-from tools.direct_data import DirectDataAgent
-from schemas import PreparedData
 from tools.sql_policy import validate_data_plan
 
 
-def data_control_teardown_sql(run_id):
-    return "SELECT data_control.cleanup_creator('%s'::uuid);" % run_id
 
 ROOT = '042c1699-6cd4-4e5d-a811-9417706eb649'
 CHILD = 'b31ae4e1-0ede-4577-84e1-18e57ac0643c'
@@ -67,35 +64,25 @@ class DataControlTests(unittest.TestCase):
 
     def test_markerless_card_membership_requires_host_owned_cleanup(self):
         plan = {'setupSql': 'INSERT INTO public.card_membership (card_id, user_id) VALUES (1, 2);',
-                'teardownSql': data_control_teardown_sql(CHILD), 'expectedSetupRows': 1}
+                'teardownSql': cleanup_sql('card_membership'), 'expectedSetupRows': 1}
         self.assertEqual(validate_data_plan(plan, CHILD, {'card_membership'})['tables'], ['card_membership'])
         with self.assertRaises(ValueError):
             validate_data_plan({**plan, 'teardownSql': 'DELETE FROM public.card_membership WHERE card_id = 1;'},
                                CHILD, {'card_membership'})
         with self.assertRaises(ValueError):
-            validate_data_plan({**plan, 'teardownSql': data_control_teardown_sql(ROOT)}, CHILD, {'card_membership'})
+            validate_data_plan({**plan, 'teardownSql': cleanup_sql('card_membership').replace(
+                'cleaning_creator', 'write_creator')}, CHILD, {'card_membership'})
         self.assertEqual(validate_data_plan(
-            {**plan, 'setupSql': 'INSERT INTO public.card (id) VALUES (1);'}, CHILD, {'card'})['tables'], ['card'])
+            {**plan, 'setupSql': 'INSERT INTO public.card (id) VALUES (1);',
+             'teardownSql': cleanup_sql()}, CHILD, {'card'})['tables'], ['card'])
 
     def test_board_membership_preserves_role_for_database_constraint_validation(self):
         plan = {'setupSql': "INSERT INTO public.board_membership (board_id, user_id, role) VALUES (1, 2, 'editor');",
-                'teardownSql': data_control_teardown_sql(CHILD), 'expectedSetupRows': 1}
+                'teardownSql': cleanup_sql('board_membership'), 'expectedSetupRows': 1}
         self.assertEqual(validate_data_plan(plan, CHILD, {'board_membership'})['tables'], ['board_membership'])
         self.assertIn("'editor'", plan['setupSql'])
         self.assertNotIn(CHILD, plan['setupSql'])
 
-    def test_root_teardown_does_not_run_unguarded_sql_after_data_control_is_closed(self):
-        with TemporaryDirectory() as tmp:
-            directory = Path(tmp)
-            env = Mock(spec=['resources', 'client'])
-            env.resources.cleanup_data_control.return_value = {'status': 'CLEAN', 'run_id': ROOT, 'remaining': 0}
-            agent = DirectDataAgent(env, Mock())
-            context = RunContext(ROOT, 'case#1', directory)
-            agent.plans['plan'] = {'plan': {'execution': {'environment_id': 'direct', 'data_source_id': 1}},
-                                   'context': context, 'tables': ['card'], 'setup_started': True,
-                                   'frozen': {'teardownSql': 'DELETE FROM public.card WHERE name LIKE \'%marker%\''}}
-            agent.teardown(PreparedData('plan'), context)
-            self.assertEqual(agent.describe(PreparedData('plan'))['execution']['teardown']['method'], 'data_control')
 
     def environment(self, directory):
         # These tests isolate database lifecycle; filesystem cleanup has its own suite.

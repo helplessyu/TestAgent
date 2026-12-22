@@ -6,7 +6,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from uuid import uuid4
 
-from runtime.document_sandbox import DocumentSandbox
+from adapters.fourgaboards.sandbox import DocumentSandbox
 from runtime.state_store import write_json
 from exceptions import IntegrationError
 from schemas import RunContext

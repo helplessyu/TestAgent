@@ -5,7 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Iterator
 
-from parsers.markdown_parser import read_scenario, read_scenario_prefix
+from parsers.markdown_parser import read_scenario
 from schemas import ScenarioDocument
 
 
@@ -41,16 +41,3 @@ class ScenarioSource:
 
     def paths(self):
         return sorted(self.source.rglob("*.md")) if self.source.is_dir() else [self.source]
-
-    def read_prefix(self, path):
-        try:
-            prefix = read_scenario_prefix(path)
-            if prefix is not None:
-                return prefix
-            if not self.source.is_dir():
-                raise ValueError("缺少用例列表章节")
-            self.skipped_files.append({"source": str(path.resolve()),
-                                       "reason": "没有用例列表章节，按非场景文档跳过"})
-        except (OSError, ValueError) as error:
-            self.input_errors.append({"source": str(path.resolve()), "error": str(error)})
-        return None

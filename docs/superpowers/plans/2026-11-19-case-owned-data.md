@@ -38,7 +38,7 @@ Files: tools/direct_environment.py, tools/chat2db_cli.py, tools/opencode_sql.py,
 
 ## Task 2: Case-owned default browser actor
 
-Files: runtime/document_sandbox.py, runtime/case_identity.py, tools/browser_session.py, workflow/nodes/test.py, tools/opencode_browser.py, related tests.
+Files: adapters/fourgaboards/sandbox.py, adapters/fourgaboards/identity.py, tools/browser_session.py, tools/opencode_browser.py, related tests. The stage④ generic entry is runtime/leased_browser.py; the application implementation is adapters/fourgaboards/browser.py.
 
 - [x] Write failing tests for independent actors, credential privacy, and restoration after setup failure/cleanup.
 - [x] Create the default user and preferences before sandbox business rows; bind all business relationships to it.

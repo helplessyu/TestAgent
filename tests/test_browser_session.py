@@ -21,6 +21,7 @@ class BrowserEntryTests(TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.env = identity_tests.CaseIdentityTests().environment()
+        self.env.state['platform'] = '4gaboards'
         self.env.query = Mock(return_value=json.dumps({
             'user_id': '71', 'username': 'target', 'is_admin': True, 'has_password': False}))
         self.context = RunContext(identity_tests.CHILD, 'case#1', self.root, lease_id=identity_tests.RUN)
@@ -422,6 +423,7 @@ class LocalBrowserEntryTests(TestCase):
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             env = identity_tests.CaseIdentityTests().environment()
+            env.state['platform'] = '4gaboards'
             env.state['app']['baseUrl'] = 'http://127.0.0.1:' + str(server.server_port)
             env.query = Mock(return_value=json.dumps({
                 'user_id': '11', 'username': 'worker', 'is_admin': False, 'has_password': True}))

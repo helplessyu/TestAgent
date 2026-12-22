@@ -1,1 +1,1 @@
-"""Graph v1 with an evaluation module and two agents; clients stay outside the shared state."""
+"""Sequential document preprocessing and resource impact analysis."""

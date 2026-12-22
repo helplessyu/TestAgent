@@ -13,13 +13,15 @@ class MediaCleanupTests(TestCase):
         from tools.data_control import DataControl
         from types import SimpleNamespace
         env=Mock()
+        from adapters import load_platform
+        env.platform = load_platform('4gaboards')
         data_control=DataControl(env,SimpleNamespace(run_id=RUN,evidence_dir=Path('.')))
-        with patch('config._settings',return_value={}), patch('runtime.media_cleanup.cleanup_media') as media:
+        with patch('config._settings',return_value={}), patch('adapters.fourgaboards.media_cleanup.cleanup_media') as media:
             data_control._cleanup_files()
         media.assert_called_once_with(env,{},RUN,None)
 
     def test_both_kinds_and_replaced_directories_removed_before_confirmation(self):
-        from runtime.media_cleanup import cleanup_media
+        from adapters.fourgaboards.media_cleanup import cleanup_media
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             avatar, background = root / 'avatars', root / 'backgrounds'
@@ -43,7 +45,7 @@ class MediaCleanupTests(TestCase):
             self.assertTrue((avatar / 'unrelated').is_dir())
 
     def test_missing_mapping_shared_and_invalid_paths_never_confirm(self):
-        from runtime.media_cleanup import cleanup_media
+        from adapters.fourgaboards.media_cleanup import cleanup_media
         for row in ({'kind':'avatar','dirname':'owned','shared':False},
                     {'kind':'avatar','dirname':'../escape','shared':False},
                     {'kind':'avatar','dirname':'owned','shared':True}):
@@ -53,7 +55,7 @@ class MediaCleanupTests(TestCase):
             self.assertEqual(env.query.call_count, 1)
 
     def test_link_in_later_target_prevents_all_deletions(self):
-        from runtime.media_cleanup import cleanup_media
+        from adapters.fourgaboards.media_cleanup import cleanup_media
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'owned').mkdir(); (root / 'link').mkdir()
@@ -67,7 +69,7 @@ class MediaCleanupTests(TestCase):
             self.assertEqual(env.query.call_count, 1)
 
     def test_bad_confirmation_is_failure_even_when_files_already_absent(self):
-        from runtime.media_cleanup import cleanup_media
+        from adapters.fourgaboards.media_cleanup import cleanup_media
         with TemporaryDirectory() as tmp:
             env = Mock(); env.query.side_effect = [json.dumps([
                 {'kind':'background','dirname':'already-gone','shared':False}]), 'wrong']
@@ -76,7 +78,7 @@ class MediaCleanupTests(TestCase):
 
     def test_container_failure_or_unverified_mount_never_confirms(self):
         import subprocess
-        from runtime.media_cleanup import cleanup_media
+        from adapters.fourgaboards.media_cleanup import cleanup_media
         row = {'kind':'avatar','dirname':'owned','shared':False}
         for effect in (subprocess.CalledProcessError(1,'docker'), Mock(stdout='[]')):
             env=Mock(); env.query.return_value=json.dumps([row])
@@ -95,10 +97,10 @@ class LiveMediaCleanupTests(TestCase):
         from uuid import uuid4
         from schemas import RunContext
         from tools.direct_environment import DirectEnvironment
-        from runtime.document_sandbox import DocumentSandbox
+        from adapters.fourgaboards.sandbox import DocumentSandbox
         from config import _settings
         from contracts.data_plan import sql_literal
-        from runtime.media_cleanup import STORAGE
+        from adapters.fourgaboards.media_cleanup import STORAGE
         container=_settings()['E2E_FILE_STORAGE_CONTAINER']
         owner,case=str(uuid4()),str(uuid4())
         names=[str(uuid4()) for _ in range(3)]

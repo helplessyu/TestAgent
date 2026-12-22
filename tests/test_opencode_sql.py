@@ -1,3 +1,4 @@
+from tests.support import cleanup_sql
 import json
 import os
 import subprocess
@@ -8,11 +9,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
+from adapters import load_platform
 from config import OpenCodeConfig
 from exceptions import IntegrationError
 from schemas import RunContext
 from tools.opencode_sql import OpenCodeSQLGenerator
-from tools.sql_policy import data_control_teardown_sql
 
 
 RUN_ID = 'd0c78f1b-6e24-4c88-a799-e3c25ed6260a'
@@ -21,7 +22,7 @@ RUN_ID = 'd0c78f1b-6e24-4c88-a799-e3c25ed6260a'
 def candidate(**changes):
     result = {'status': 'READY', 'reason': 'only required row',
               'setupSql': "INSERT INTO public.card (name) VALUES ('%s');" % RUN_ID,
-              'teardownSql': data_control_teardown_sql(RUN_ID),
+              'teardownSql': cleanup_sql(),
               'expectedSetupRows': 1, 'dataSummary': 'one card', 'testData': {'name': RUN_ID}}
     result.update(changes)
     return result
@@ -68,7 +69,9 @@ class OpenCodeSQLTests(unittest.TestCase):
         dependency_patch.start()
         self.addCleanup(dependency_patch.stop)
         self.context = RunContext(RUN_ID, 'case#1', Path(self.tmp.name), 'source-hash')
-        self.generator = OpenCodeSQLGenerator(OpenCodeConfig())
+        env = Mock(chat2db_config=None)
+        env.platform = load_platform('4gaboards')
+        self.generator = OpenCodeSQLGenerator(OpenCodeConfig(), environment=env)
 
     def run_events(self, items, returncode=0):
         def run(prompt, directory):
@@ -79,12 +82,56 @@ class OpenCodeSQLTests(unittest.TestCase):
             prepared = self.generator.prepare('case input', self.context)
         return self.generator.describe(prepared)
 
+    def test_planning_failures_are_classified_before_format_repair(self):
+        items = events()
+        items[-2]['part']['text'] = '已达到最大步数限制，无法继续。'
+        with self.assertRaisesRegex(IntegrationError, 'PLANNING_STEPS_EXHAUSTED'):
+            self.run_events(items)
+        with self.assertRaisesRegex(IntegrationError, 'DOOM_LOOP'):
+            self.run_events([{'type': 'error', 'error': {'message': 'permission doom_loop denied'}}])
+        with patch.object(self.generator, '_run', return_value=('', 'permission doom_loop denied', 1)):
+            with self.assertRaisesRegex(IntegrationError, 'DOOM_LOOP'):
+                self.generator.prepare('case input', self.context)
+        with patch.object(self.generator, '_run', return_value=('truncated', '', 1)):
+            with self.assertRaisesRegex(IntegrationError, 'PROCESS_FAILED'):
+                self.generator.prepare('case input', self.context)
+
     def test_ready_and_failed_plans_preserve_plan_contract(self):
         plan = self.run_events(events())
         self.assertEqual(plan['status'], 'GENERATED')
         self.assertEqual(plan['setupSql'], candidate()['setupSql'])
         self.assertEqual(plan['validation_status'], 'NOT_RUN')
         self.assertEqual(self.run_events(events({'status': 'FAIL', 'reason': 'missing relation'}))['status'], 'FAIL')
+
+    def test_sql_and_ui_scope_are_returned_by_one_generator_call(self):
+        ui = {'reads': ['card'], 'writes': ['comment'], 'unknown': [], 'targets': {}}
+        def run(prompt, directory):
+            output = '\n'.join(json.dumps(e) for e in events(candidate(uiAccess=ui)))
+            return output.replace('__STAGED_SKILL__', str(directory / '.opencode/skills/chat2db-cli').replace('\\', '\\\\')), '', 0
+        with patch.object(self.generator, '_run', side_effect=run) as model_run:
+            plan = self.generator.describe(self.generator.prepare('same document', self.context))
+        self.assertEqual(plan['uiAccess'], ui)
+        model_run.assert_called_once()
+
+    def test_auxiliary_ids_are_available_in_the_same_model_tool_session(self):
+        allocator = Mock()
+        allocator.allocate.return_value = {'supported': True, 'ids': ['123']}
+        def run(prompt, directory):
+            self.generator.cli.inspected_tables.add('card')
+            result = self.generator._dispatch('chat2db_cli', {'args': ['allocate-ids', 'card', '1', '--json']})
+            self.assertEqual(result['data']['ids'], ['123'])
+            output = '\n'.join(json.dumps(e) for e in events())
+            return output.replace('__STAGED_SKILL__', str(directory / '.opencode/skills/chat2db-cli').replace('\\', '\\\\')), '', 0
+        with patch.object(self.generator, '_run', side_effect=run) as model_run:
+            self.generator.prepare('allocate in this session', self.context, id_allocator=allocator)
+        allocator.allocate.assert_called_once_with('card', 1)
+        model_run.assert_called_once()
+
+    def test_no_setup_still_preserves_final_ui_scope(self):
+        ui = {'reads': [], 'writes': [], 'unknown': [], 'targets': {}}
+        plan = self.run_events(events(candidate(setupSql='', teardownSql='', expectedSetupRows=0, uiAccess=ui)))
+        self.assertEqual(plan['expectedSetupRows'], 0)
+        self.assertEqual(plan['uiAccess'], ui)
 
     def test_model_written_json_sql_survives_opencode_parsing(self):
         sql = "INSERT INTO public.action (type,data) VALUES ('customEvent',E'{\"nested\":{\"value\":true}}'::jsonb);"
@@ -117,6 +164,7 @@ class OpenCodeSQLTests(unittest.TestCase):
         for mode in ('basic', 'enriched'):
             with self.subTest(mode=mode):
                 env = DirectEnvironment(chat2db_config=config)
+                env.relation_snapshot = {}
                 env.connect = Mock(return_value=Mock(config=config))
                 env.table_structure = Mock(return_value={'columns': [{'name': 'id', 'type': 'int8'}], 'constraints': []})
                 env.foreign_keys = Mock(return_value=[])
@@ -255,18 +303,11 @@ class OpenCodeSQLTests(unittest.TestCase):
                 'error': 'Unsupported field'}}})
         self.assertEqual(self.run_events(items)['status'], 'GENERATED')
 
-    def test_last_step_text_and_usage_cover_all_model_steps(self):
-        from runtime.metrics import collect_metrics
+    def test_last_step_text_keeps_the_final_plan(self):
         items = events()
         items.insert(1, {'type': 'text', 'sessionID': 'session-test',
                         'part': {'messageID': 'message-1', 'text': 'I will load the skill.'}})
-        with collect_metrics() as metrics:
-            self.run_events(items)
-        usage = metrics.snapshot()['model_usage']
-        self.assertEqual(usage['requests'], 2)
-        self.assertEqual(usage['prompt_tokens'], 300)  # uncached + cache read
-        self.assertEqual(usage['completion_tokens'], 73)  # visible output + reasoning tokens
-        self.assertEqual(usage['total_tokens'], 373)
+        self.assertEqual(self.run_events(items)['status'], 'GENERATED')
 
     def test_real_cli_error_can_be_recorded_without_rejecting_a_context_based_plan(self):
         items = events()
@@ -299,6 +340,7 @@ class OpenCodeSQLTests(unittest.TestCase):
 
         config = Chat2DBConfig(data_source_id=7, database_name='boards')
         env = DirectEnvironment(chat2db_config=config)
+        env.relation_snapshot = {}
         env.connect = Mock(return_value=Mock(config=config))
         env.table_structure = Mock(return_value={'columns': [{'name': 'id', 'type': 'int8'}], 'constraints': []})
         env.foreign_keys = Mock(return_value=[])
@@ -350,14 +392,12 @@ class OpenCodeSQLTests(unittest.TestCase):
         with self.assertRaisesRegex(IntegrationError, 'UNEXPECTED_TOOL'):
             self.run_events(items)
 
-    def test_bridge_stop_failure_preserves_usage_and_failure_evidence(self):
-        from runtime.metrics import collect_metrics
+    def test_bridge_stop_failure_preserves_failure_evidence(self):
         bridge = Mock()
         bridge.close.return_value = False
-        with patch('tools.opencode_sql.OpenCodeToolBridge', return_value=bridge), collect_metrics() as metrics:
+        with patch('tools.opencode_sql.OpenCodeToolBridge', return_value=bridge):
             with self.assertRaisesRegex(IntegrationError, 'TOOL_STOP_NOT_CONFIRMED'):
                 self.run_events(events())
-            self.assertEqual(metrics.snapshot()['model_usage']['requests'], 2)
         record = next(self.context.evidence_dir.glob('opencode-*/execution.json'))
         self.assertEqual(json.loads(record.read_text())['status'], 'FAIL')
 
@@ -455,18 +495,11 @@ class OpenCodeSQLTests(unittest.TestCase):
                 self.generator._run('input', Path(self.tmp.name))
         self.assertIsNotNone(child.poll())
 
-    def test_failed_and_unfinished_requests_are_counted(self):
-        from runtime.metrics import collect_metrics
+    def test_failed_and_unfinished_runs_are_rejected(self):
         for items, code in [([events()[0], {'type': 'error'}], 0), (events()[:3], 1), (events(), 1)]:
-            with self.subTest(code=code, length=len(items)), collect_metrics() as metrics:
+            with self.subTest(code=code, length=len(items)):
                 with self.assertRaises(IntegrationError):
                     self.run_events(items, code)
-            usage = metrics.snapshot()['model_usage']
-            self.assertGreater(usage['requests'], 0)
-            self.assertGreater(usage['failed_requests'], 0)
-            self.assertFalse(usage['usage_complete'])
-            if len(items) >= 3:
-                self.assertGreater(usage['prompt_tokens'], 0)
 
     def test_missing_session_step_or_skill_evidence_is_rejected(self):
         for transform in ('session', 'step', 'skill', 'directory', 'message', 'root'):
@@ -587,15 +620,14 @@ class OpenCodeSQLTests(unittest.TestCase):
 
 
 class OpenCodeDataIntegrationTests(unittest.TestCase):
-    def test_three_line_account_guidance_is_present_for_board_and_multiple_actor_cases(self):
+    def test_selected_platform_account_guidance_is_present_for_board_and_multiple_actor_cases(self):
         self.generator.describe.return_value = {'status': 'FAIL', 'reason': 'offline prompt check'}
         for goal in ('查看看板活动', '由多个操作人产生不同活动'):
             self.agent.prepare(goal, self.context)
             request = self.generator.prepare.call_args.args[0]
-            account = request.split('【临时账号】', 1)[1]
-            self.assertEqual(len(account.splitlines()), 3)
+            account = request.split('【显式 4gaBoards 平台规则】', 1)[1]
             for rule in ('多操作人', 'user_prefs', 'password=NULL', 'user_id', '成员关系',
-                         'username', '3–16', 'text'):
+                         'username', '3–16', '宿主凭据工具'):
                 self.assertIn(rule, account)
 
     def setUp(self):
@@ -604,38 +636,21 @@ class OpenCodeDataIntegrationTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.context = RunContext(RUN_ID, 'case#1', Path(self.tmp.name), 'source-hash')
         self.env = Mock()
+        self.env.platform = load_platform('4gaboards')
         self.env.table_names.return_value = ['card']
         self.env.state = {'id': 'direct-test'}
         self.env.client.config.data_source_id = 1
         self.env.connect.return_value = self.env.client
         self.env.resources.execute_setup.return_value = {'status': 'PASS'}
-        self.env.resources.dry_run_setup.return_value = {'ok': True, 'rolled_back': True, 'registered_rows': 1}
-        self.env.resources.cleanup_data_control.return_value = {'status': 'CLEAN', 'remaining': 0}
+        self.env.registered_tables = Mock(return_value=[])
+        self.env.resources.dry_run_pair.return_value = {'ok': True, 'rolled_back': True, 'registered_rows': 1}
+        self.env.resources.execute_teardown.return_value = {'status': 'CLEAN', 'remaining': 0}
         self.generator = Mock()
         from schemas import PreparedData
         self.generator.prepare.return_value = PreparedData('generated-by-opencode')
         self.generator.describe.return_value = dict(candidate(), status='GENERATED', inspectedTables=['card'])
         self.agent = DirectDataAgent(self.env, generator=self.generator)
 
-    def test_generated_plan_uses_setup_executor_and_data_control_cleanup(self):
-        def generate(*args):
-            self.env.table_names.assert_not_called()
-            return PreparedData('generated-by-opencode')
-
-        from schemas import PreparedData
-        self.generator.prepare.side_effect = generate
-        prepared = self.agent.prepare('original case', self.context)
-        request, context = self.generator.prepare.call_args.args
-        self.assertIn('original case', request)
-        self.assertNotIn('程序核实的目标库结构', request)
-        self.env.table_names.assert_not_called()
-        self.env.resources.execute_setup.assert_not_called()
-        self.env.stats.side_effect = [{'ownedRows': 0}, {'ownedRows': 1}, {'ownedRows': 0}]
-        self.agent.setup(prepared, self.context)
-        self.agent.teardown(prepared, self.context)
-        self.assertTrue(self.agent.verify_cleanup(prepared, self.context))
-        self.assertEqual([call.args[0] for call in self.env.resources.execute_setup.call_args_list],
-                         [candidate()['setupSql']])
 
     def test_failed_policy_and_generator_never_submit_sql(self):
         self.generator.describe.return_value = dict(candidate(setupSql='DELETE FROM public.card;'), status='GENERATED')
@@ -665,22 +680,6 @@ class OpenCodeDataIntegrationTests(unittest.TestCase):
                 self.env.validate_worker_row.assert_called()
         self.env.resources.execute_setup.assert_not_called()
 
-    def test_board_location_is_only_a_planner_hint(self):
-        board_id, list_id = '1900889641570010236', '1900889641570010237'
-        target = {'board_id': board_id, 'list_id': list_id}
-        self.env.boards.list_context.return_value = target
-        self.env.stats.side_effect = [{'ownedRows': 0}, {'ownedRows': 1}]
-        self.generator.describe.return_value = candidate(
-            setupSql="INSERT INTO public.card (board_id, list_id, name) VALUES (%s, %s, '%s');"
-                     % (board_id, list_id, RUN_ID),
-            status='GENERATED', inspectedTables=['card'], testData={'name': 'unverified model text'},
-        )
-        prepared = self.agent.prepare('case', self.context, board_id=board_id)
-        self.env.boards.list_context.assert_called_once_with(board_id)
-        self.assertEqual(self.generator.prepare.call_args.kwargs['board_target'], target)
-        self.agent.setup(prepared, self.context)
-        self.env.resources.execute_setup.assert_called_once()
-        self.assertNotIn('board_target', self.agent.test_data(prepared))
 
     def test_failed_plan_skips_validation_and_creation(self):
         self.generator.describe.return_value = {'status': 'FAIL', 'reason': 'missing metadata'}

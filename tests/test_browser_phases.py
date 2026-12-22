@@ -118,8 +118,7 @@ class BrowserPhaseTests(TestCase):
                 self.assertNotIn('prepare_data', permission)
                 self.assertEqual('record_preparation' in permission, phase == 'preparation')
 
-    def test_execution_limit_keeps_preparation_and_partial_checks_with_separate_usage(self):
-        from runtime.metrics import collect_metrics
+    def test_execution_limit_keeps_preparation_and_partial_checks(self):
         self.adapter.budget = replace(self.adapter.budget, max_turns=2)
         def run(prompt, directory):
             self.adapter._dispatch('browser_cli', {'args': ['skills', 'get', 'core']})
@@ -132,13 +131,11 @@ class BrowserPhaseTests(TestCase):
             finish = {**records[-1], 'part': {**records[-1]['part'], 'reason': 'tool-calls'}}
             records[2:2] = [finish, records[0]]
             return '\n'.join(json.dumps(record) for record in records), stderr, code
-        with collect_metrics() as metrics, patch.object(self.adapter, '_run', side_effect=run):
+        with patch.object(self.adapter, '_run', side_effect=run):
             result = self.adapter.execute(self.case, self.context)
         self.assertEqual(result.status, 'FAIL')
         self.assertIn('正式执行达到浏览器轮数上限', result.observation)
         self.assertEqual([c['status'] for c in result.checks], ['PASS', 'FAIL'])
-        self.assertEqual(metrics.snapshot()['model_usage']['requests'], 3)
-        self.assertEqual(metrics.snapshot()['model_usage']['total_tokens'], 360)
         self.assertEqual(self.adapter.preparation['status'], 'READY')
         self.assertTrue(self.adapter.stop(self.context))
 

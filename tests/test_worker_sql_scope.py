@@ -1,3 +1,5 @@
+from tests.support import cleanup_sql, logical_snapshot
+from adapters import load_platform
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,7 +10,7 @@ from exceptions import DataPlanRejected
 from schemas import PreparedData, RunContext
 from tools.direct_data import DirectDataAgent
 from tools.direct_environment import DirectEnvironment
-from tools.sql_policy import validate_data_plan, data_control_teardown_sql
+from tools.sql_policy import validate_data_plan
 
 
 RUN_ID = '11111111-1111-4111-8111-111111111111'
@@ -23,6 +25,7 @@ class WorkerSQLScopeTests(TestCase):
         # These records were created by this case; project membership alone is insufficient.
         self.env.resources.lease_run = self.env.resources.case_run = RUN_ID
         self.env.named_parents = Mock(return_value={})
+        self.env.relation_snapshot = {}
         self.parents = {'board': {'31'}, 'card': {'41'}, 'list': {'51'}, 'task': {'61'},
                         'user_account': {'11'}}
         relations = {'list': {'board_id': 'board'},
@@ -48,15 +51,17 @@ class WorkerSQLScopeTests(TestCase):
         plan = {'expectedSetupRows': 1,
                 'setupSql': 'INSERT INTO public.%s (%s) VALUES (%s);' % (
                     table, ','.join(fields), ','.join(fields.values())),
-                'teardownSql': data_control_teardown_sql(RUN_ID)}
-        return validate_data_plan(plan, RUN_ID, {table}, row_validator=self.env.validate_worker_row)
+                'teardownSql': cleanup_sql(table)}
+        return validate_data_plan(plan, RUN_ID, {table}, row_validator=self.env.validate_worker_row,
+                                  platform=load_platform('4gaboards'))
 
     def prepare(self, board_id):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         context = RunContext(RUN_ID, 'case#1', Path(directory.name), 'source')
         self.env.resources = Mock()
-        self.env.resources.dry_run_setup.return_value = {'ok': True, 'rolled_back': True, 'registered_rows': 1}
+        self.env.registered_tables = Mock(return_value=[])
+        self.env.resources.dry_run_pair.return_value = {'ok': True, 'rolled_back': True, 'registered_rows': 1}
         self.env.connect = Mock()
         self.env.connect.return_value.config.data_source_id = 1
         generator = Mock()
@@ -64,7 +69,7 @@ class WorkerSQLScopeTests(TestCase):
         generator.describe.return_value = {
             'status': 'GENERATED', 'expectedSetupRows': 1, 'inspectedTables': ['list'],
             'setupSql': "INSERT INTO public.list (board_id,name) VALUES (%s,'fixture-%s');" % (board_id, RUN_ID),
-            'teardownSql': data_control_teardown_sql(RUN_ID)}
+            'teardownSql': cleanup_sql('list')}
         agent = DirectDataAgent(self.env, generator)
         return agent, agent.prepare('Create the required fixture', context), context
 
@@ -102,12 +107,6 @@ class WorkerSQLScopeTests(TestCase):
             self.prepare('32')
         self.env.resources.execute_setup.assert_not_called()
 
-    def test_data_agent_rechecks_project_ownership_before_submitting_setup(self):
-        agent, prepared, context = self.prepare('31')
-        self.parents['board'].clear()
-        with self.assertRaises(ValueError):
-            agent.setup(prepared, context)
-        self.env.resources.execute_setup.assert_not_called()
 
     def fixture_plan(self, board_id, card_board_id=None):
         name = 'fixture-' + RUN_ID
@@ -117,7 +116,7 @@ class WorkerSQLScopeTests(TestCase):
                          "INSERT INTO public.card (id,board_id,list_id,name) VALUES (81,%s,71,'%s');"
                          "INSERT INTO public.task (id,card_id,name) VALUES (91,81,'%s');")
                         % (board_id, name, card_board_id or board_id, name, name),
-            'teardownSql': data_control_teardown_sql(RUN_ID)}
+            'teardownSql': cleanup_sql(['task','card','list'])}
 
     def test_earlier_validated_rows_can_anchor_children_in_same_plan(self):
         plan = self.fixture_plan('31')
@@ -131,6 +130,8 @@ class WorkerSQLScopeTests(TestCase):
                          row_validator=self.env.validate_worker_row)['expected_rows'], 3)
 
     def test_audit_user_columns_are_checked_against_project_members(self):
+        self.env.relation_snapshot = logical_snapshot(*[
+            ('list', column, 'user_account', 'id') for column in ('created_by_id', 'updated_by_id')])
         for column in ('created_by_id', 'updated_by_id'):
             with self.subTest(column=column):
                 self.assertEqual(self.validate('list', {'board_id': '31', column: '11'})['expected_rows'], 1)

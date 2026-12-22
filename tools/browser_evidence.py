@@ -9,7 +9,6 @@ from pathlib import Path
 from uuid import uuid4
 from exceptions import IntegrationError
 from runtime.process_ownership import BrowserProcessTree
-from runtime.debug_trace import debug_event, debug_exception  # DEBUG_TRACE
 
 
 class BrowserCommandError(IntegrationError):
@@ -45,39 +44,18 @@ class AgentBrowserEvidence:
         self.processes = BrowserProcessTree()
 
     def command(self, *args, stdin=None):
-        # DEBUG_TRACE_BEGIN: auth 操作仅记名称，参数、stdin、输出均不记录。
-        request_id, started = uuid4().hex[:12], time.monotonic()
         private = bool(args and args[0] in {'auth', 'cookies', 'batch'})
-        debug_event('tool.request', '浏览器命令：' + str(args[0] if args else ''),
-                    {'request_id': request_id, 'operation': args[0] if args else '',
-                     'arguments': '[认证参数已省略]' if private else list(args[1:]), 'session': self.session},
-                    source='tools/browser_evidence.py · AgentBrowserEvidence.command')
         try:
-            output = self._command(*args, stdin=stdin)
+            return self._command(*args, stdin=stdin)
         except Exception as error:
             if isinstance(error, (subprocess.TimeoutExpired, TimeoutError)):
                 error = BrowserCommandError(args, 'BROWSER_COMMAND_TIMEOUT')
             elif isinstance(error, OSError):
                 error = BrowserCommandError(args, 'BROWSER_COMMAND_START_FAILED')
-            if private:
-                # TimeoutExpired 的 str/traceback 会携带整条 cmd，认证命令一律不记录。
-                debug_event('error', '浏览器认证命令失败（参数及输出已省略）',
-                            {'request_id': request_id, 'operation': 'auth', 'error_type': type(error).__name__},
-                            status='FAIL', source='tools/browser_evidence.py · command')
-                if isinstance(error, BrowserCommandError):
-                    raise error from None
+            if private and not isinstance(error, BrowserCommandError):
                 raise RuntimeError('agent-browser %s 失败（%s；参数及输出已省略）'
                                    % (args[0], type(error).__name__)) from None
-            else:
-                debug_exception('浏览器命令失败', error, source='tools/browser_evidence.py · command',
-                                data={'request_id': request_id, 'operation': args[0] if args else ''})
             raise error from None
-        debug_event('tool.response', '浏览器命令完成：' + str(args[0] if args else ''),
-                    {'request_id': request_id, 'output': '[认证输出已省略]' if private else output,
-                     'duration_ms': round((time.monotonic() - started) * 1000)}, status='PASS',
-                    source='tools/browser_evidence.py · AgentBrowserEvidence.command')
-        return output
-        # DEBUG_TRACE_END
 
     def _command(self, *args, stdin=None):
         # Windows 首次启动 daemon 会继承输出句柄。使用文件，避免 PIPE 等待
@@ -131,27 +109,8 @@ class AgentBrowserEvidence:
         self._private_batch(['fill', selector, value])
 
     def login(self, *, owner_token=None):
-        app = self.state["app"]
-        if not self.started:
-            self.start(owner_token=owner_token)
-        failed = False
-        try:
-            self.command("auth", "save", self.session, "--url", app["baseUrl"] + "/login",
-                         "--username", app["username"], "--password-stdin",
-                         "--username-selector", 'input[name="emailOrUsername"]',
-                         "--password-selector", 'input[name="password"]',
-                         "--submit-selector", 'button[type="submit"]', stdin=app["password"] + "\n")
-            self.command("auth", "login", self.session)
-            self.command("wait", "--fn", '!document.querySelector(\'input[name="password"]\')')
-        except BaseException:
-            failed = True
-            raise
-        finally:
-            try:
-                self.command("auth", "delete", self.session)
-            except Exception:
-                if not failed:
-                    raise
+        from adapters import load_platform
+        return load_platform(self.state.get('platform', 'generic')).browser_login(self, owner_token)
 
     def close(self):
         if self.started:
@@ -169,9 +128,6 @@ class AgentBrowserEvidence:
                 if not graceful and not forced:
                     raise BrowserCommandError(['close'], 'BROWSER_STOP_NOT_CONFIRMED')
                 self.started = False
-                debug_event('browser.stop', '本会话进程回收已确认',
-                            {'session': self.session, 'graceful': graceful}, status='PASS',
-                            source='tools/browser_evidence.py · close')
             finally:
                 self.deadline, self.command_timeout = deadline, timeout
         else:

@@ -1,0 +1,51 @@
+[document_planning]
+【文档级规划】公共路径仅供分析，单篇不共享跨文档数据。宿主自动补全本篇所有显式数字 ID 新增行，容器和子记录无需填 extra。testData 使用下述紧凑格式，无补充信息填 {}。
+
+[batch_planning]
+仅输出当前批次的数据，仍属于同一组。共享表 reuse_id 为空时本批新建一次，否则引用指定 ID，不再创建或清理。不得引用其他批次私有数据。
+
+[group_planning]
+若 FAIL 的原因可明确归于本批某一篇文档，在结果顶层增加 failed_document_id，填写该篇的 document_id。组级问题或无法确定时省略，禁止猜测。
+发现共享层不安全时，生成 SQL 前用 chat2db_cli 调用 ["split-shared","<document_id>","<首个不安全表>","<reason>","--json"]。在当前会话按返回的 layers、targets 和 implicitParents 更新路径和主键，已领辅助号仍有效，路径修正由宿主记录。无安全祖先则返回 FAIL 说明原因。
+组级请求以本节为准。整组只返回一对 setupSql 和 teardownSql，统一统计 expectedSetupRows。仅用 VALUES，逐行显式指定宿主分配的主键，辅助行使用 allocate-ids，按真实关联先父后子创建、逆序清理。对每个审核通过的共享层级，只建一个公共实例，该层所有成员必须引用同一个主键。子组沿用祖先实例。每篇须有实际用例使用共享实例，不能仅在 testData 挂名。禁止 generate_series。私有行的创建人、更新人和其他父引用必须属于同一文档，或属于该文档可用的共享父行。未共享的子对象、偏好和授权关系按文档独立。按成员核对其共享路径，UI 直接、间接或可能写入的表均不得与该路径重叠，即使目标主键不同；如实按原文与证据声明 uiAccess，不满足共享或构造约束时直接返回 FAIL 并指明冲突文档与表名。
+uiAccess 和 testData 均以原始 document_id 为键，逐篇完整覆盖。每篇无补充信息填 {}。共享路径同一层若有多个候选 ID，仅由该层一名成员用 shared 声明表名到共享 ID 的映射，唯一实例自动识别。仅关联共享容器、无明确私有父行的辅助记录须由所属文档填入 extra。
+
+[ui_scope]
+testData 仅含需要的补充字段，所有 ID 均为数字字符串。accounts 按简短登录角色映射到本次新增账号 ID；extra 按表名映射到无法从私有父行确定归属、或浏览器须直接定位的辅助行 ID 数组。组级可选 shared 见组级约定。登录账号也是被测 ROW 时，accounts 可用同一 ID 标记角色。不得在 extra 重复声明目标或账号，不输出凭据或逐行别名。宿主自动补全目标与可沿已核实关联推导归属的子记录，创建人、更新人不能作为唯一归属依据。
+依据原文和 data_requirements 满足全部前置与已分配目标。共享路径容器与同文档兼容身份默认复用，被测业务目标默认按独立用例各自准备，不得省略原文明确的数量、规模或状态条件。
+- 身份按文档隔离，同文档内角色、权限和身份状态兼容且互不干扰时复用同一登录账号，不按用例数复制账号。
+- 父级容器优先复用本组获准共享的实例或本文档已建的兼容父级；仅隔离存在明确冲突的父级层级，不按用例数复制整套父级容器。
+- 被测目标默认按独立用例各自新建，不得因表名、初始条件相同或仅只读而合并；仅原文明示连续操作同一对象时沿用同一目标。
+初评有误时在 READY 附 corrections 数组，无变化省略。每项仅含 field、value、reason（必填具体事实依据），组级另填 document_id。value 为完整替换值：login_tables 表名数组，base_scene 路径字符串，can_share_base 布尔值，data_requirements 业务条件文本，shared_states 状态数组（key、mode、reason，仅 require 另填 value，独立新增用 append，修改单行用 modify + self。仅验证目标出现、修改生效、提交被拒绝或指定目标未被创建，不附加 stable。集合总数、为空、整体排序或完整清单验收用 stable。同一成员表和父容器表的新增与集合验收并存时合并为 modify + container，禁止并列 append 和 stable。重排用 modify，销毁容器用 destroy，集合操作均用 impact=container，append 指定父表，destroy 指定被删除表自身。真实表必填 impact=self（独立目标行）、account（独立账号）、container（另填 container 容器表名）或 global（跨容器或范围不明）），dependencies 本文档必须依赖其实际结果的前序 document_id 数组（不得成环）。空数组清除原项。不得改变原文测试目的、步骤和验收；造数安排写入 dataSummary，造数失败不代表执行依赖。
+调整 resource_intent 时先调用 chat2db_cli ["revise-targets","<document_id>","<完整目标数组的 JSON 字符串>","<reason>","--json"]，按原顺序列出 kind、scope、binding、requirements、evidence；编号按位置自动生成，不填 key，新增项追加。ROW 保留文档内整数 case_ids，共享主键多父目标用 parent_key 指向父编号。仅保留原文绑定的 row_id。宿主自动记录修正，采用返回的最新主键和隐式父行，勿重复提交。
+【SQL 后判定 UI 范围，同一次响应完成】第一步只识别目标身份与 binding，不提供 UI 读写结论。先依据原文和真实表结构/接口探查规划 setupSql、teardownSql，再在当前会话中逐条对照原文步骤与预期，输出最终 uiAccess；不要另开会话或为复核增加一次模型调用。
+READY 的 uiAccess 必须含 reads、writes、unknown 三个数组及 targets 对象。表名必须是 public 目录中的真实表名，不带 schema 前缀。
+- reads 列出原文明示需要查看、校验或展示的表。排除与验收无关的附带加载和权限检查。
+- writes 列出执行动作及其间接持久化结果涉及的表，覆盖所有角色和会话。不能从 setup 的 INSERT 直接推断或排除 UI 写入。被测动作的结果由执行产生，禁止提前造出。若另一用例独立需要同类初始数据，另行准备并说明用途。
+- 仅用于鉴权的身份标 READ，忽略认证过程的附带写入。身份或会话本身是被测对象时按实际动作判断。
+- targets 只给宿主已分配的全部 ROW 编号标注模式，例如 {"t1":"READ","t2":"WRITE"}，没有 ROW 填 {}。既读又写取 WRITE。表级访问和新增写入表填 reads/writes。不得给 TABLE、账号角色或辅助行另设目标编号。
+- unknown 每项含 description（疑问）、impact（WRITE 或 NONE）、reason（分类依据）三个字符串和 tables（可能写入的表名数组）。无法排除持久化副作用时用 WRITE，按目录列全候选表。仅在无法限定全部影响表时留空，宿主将全局独占。仅有依据确认无未覆盖写入的非持久化疑问可用 NONE 且 tables 为空。不能用不确定性代替已知业务写入。若仅不确定是否写入，但已核实即使写入也只限本篇声明的独立账号或容器，在该 unknown 项的 bounded_tables 数组列出对应 tables 子集并在 reason 写明依据。可能跨账号、跨容器或边界不明时不得列入。
+没有任何待造数据时仍须完成 UI 范围分析，返回 READY、setupSql=""、teardownSql=""、expectedSetupRows=0 及完整 uiAccess，不得为凑 SQL 造无关数据。两段空 SQL 必须配对。
+
+[target_conditions]
+binding 仅为原文是否指定具体记录的布尔值，不表示访问范围。scope=ROW 且 binding=false 是必须预先新建的目标，INSERT 的真实主键列必须填写分配的 row_id；binding=true 不得换成其他对象。kind 为真实数据库表名，按目录和真实结构准备，不限定业务对象类型。scope=TABLE 表示集合范围，不分配单行 ID，不是待造数据数量；此时 binding=false。空对象、多条子记录等是状态条件，不是固定对象身份，由 SQL 满足；保留所有已分配目标，不自行换 row_id。本阶段不选择并发队列、不为避免冲突改变目标；冲突在 SQL 校验后统一分析。各目标的前置分别满足。
+
+[board_target]
+给定目标仅用于定位，按原文需要准备或引用本用例的其他专属资源。
+
+[setup_constraints]
+【主键填写规则】已分配目标的 row_id 必须原样填写到真实数据库主键列。对普通 VALUES (...) 的辅助记录，先用 db table 核实表结构，再调用 chat2db_cli args=["allocate-ids","真实表名","所需数量1至1000","--json"] 显式填写返回的主键（单次规划累计最多领 5000 个，按实际需要领取，修订时可复用本会话已领且未重复使用的号码）。宿主识别的 1:1 共享主键子表必须沿用本候选先创建的父记录 ID（关系来自物理外键、已启用的逻辑关联快照或平台配置，不得仅凭同名猜测）；若宿主给出补充父行固定 ID，须先父后子按该 ID 创建，不同身份及状态以原文和场景摘要为准。对不支持显式赋值或非整数主键的表，按工具返回保留合法默认值，不得自行派生、挪用他表 ID 或用未核验的偏移/随机值替代；领号失败或无法合法赋值时返回 FAIL。
+【共享只读引用例外】普通业务关联仍必须引用本用例新建的数据。仅 db table 返回的 readonly_reference_tables 可引用已存在的受保护只读父记录，宿主会核验父记录存在且写保护就绪；禁止向这些父表增删改，也不得把它们加入 teardown。该许可不适用于其他受保护表或普通业务表，不得仅凭表名或特殊键值推断获准共享。
+【setupSql 执行约束】只写必要列、主键、关联列和业务前置要求的列，省略已核实默认值适用或可空且无要求的列，同表同列合并多行 VALUES。仅使用目标库已有 public 表和明确列清单的 INSERT，默认使用 VALUES (...)。整份 setupSql 累计最多 5000 行（含序列行）。禁止UPDATE、DDL、CTE、其他INSERT SELECT、事务控制、子查询、业务表SELECT、JOIN、WHERE、UNION和未开放函数/表达式。VALUES 支持字符串/数字/布尔/NULL/DEFAULT/current_timestamp/current_date、now()、gen_random_uuid()，以及 text/uuid/json/jsonb/timestamp/timestamptz/date/integer/bigint/numeric/boolean 等内置类型转换。除上述明确授权的共享只读引用外，本用例需要的业务数据及关联数据全部新建，只能引用本用例已创建的数据。生成 SQL 前自行用 db table 查询目标表和所需关联表，识别必填外键以及原文需要的业务关联。缺少父记录时先为它准备必要前置，把父记录和子记录放入同一份 SQL 候选，先父后子并统一新 ID；双向引用时先满足必填关联，非测试必需的可空反向字段填 NULL 或在默认值为空时省略，禁止引用后续 INSERT 才创建的记录；不要等插入失败再发现依赖，也不要为未使用的可空字段额外造数；不得用未获共享只读引用授权的旧数据满足外键。仅新建本用例专属业务记录，禁止写入全站单例或系统级配置表；若确有必要前置却无法在规则内合法准备，返回 FAIL 说明原因。有造数时 expectedSetupRows 是全部 INSERT 实际新增行数，须为 1 至 5000 的整数。dataSummary 说明准备了什么；testData 遵守本次文档或组级定位协议，不能包含凭据。
+
+[document_series]
+仅在单文档规划中，当原用例需要大量同类记录且 50 <= N <= 2000 时，可以使用 INSERT INTO public.table (columns) SELECT expressions FROM generate_series(1,N) AS g(i)。数量依据原文的精确值或上下界确定，不以工具上限作为默认数量。序列仅支持原有常量、i、i::bigint、i::text、base+i、i*step、base+i*step、'前缀'||i（或i::text，可再拼字符串后缀）。base/step为整数常量；裸i按int4，i::bigint按int8，常量按大小提升类型，每步乘加及最终结果不得溢出。外键、隐式关联及写入范围限定列必须使用固定常量。序列行不能作为同一候选后续INSERT的新建父记录依据，父记录用VALUES；仅对 generate_series 批量插入优先省略 id 使用表默认值，显式序列 id 须均为正且不重复。
+
+[ownership_cleanup]
+【统一归属与清理】后台和页面新增记录由数据库触发器在同一事务中登记主键，业务字段保持合法值，无需为归属写入 UUID。必须生成配套 teardownSql：按真实外键先子后父 DELETE，仅覆盖 setup 创建的数据及其数据库触发器新增数据。宿主在 setup 同一事务内标记 details.origin=setup；页面和登录新增记录由宿主另行自动清理。不为仅由 UI 产生的副作用补充 DELETE。每个清理表也要 db table 核实结构。唯一允许的 WHERE 条件为 {ownership_filter}。将 <表名> 替换为当前清理目标的真实表名，不带 schema 前缀。DELETE FROM public.<表名> WHERE <上述范围>；循环外键可用 UPDATE public.<表名> SET <真实可空外键列>=NULL WHERE <同一范围> 解环。禁止清理函数调用、业务名称匹配、任意条件、无 WHERE DELETE；不能修改身份、主键或其他字段。
+
+[generic_boundary]
+只准备原文所需的数据与身份；依据真实结构和本轮关联快照，不预设账号表、偏好表或固定业务对象。
+
+[repair_feedback]
+请自主修订，保持原用例、权限和归属边界。若反馈含更新后的共享层级、目标或 implicitParents，以最新值为准。不要执行 SQL。

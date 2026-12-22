@@ -1,0 +1,2 @@
+
+【当前任务：仅前置准备】请通过原生 skill 工具加载 agent-browser，然后用 browser_cli args=["skills","get","core"] 读取宿主正式操作摘要；完整实时指南及 hash 由宿主留证。前置准备以当前页快照确认符合原文的登录/匿名状态、目标页面和必要界面状态即可；身份、角色、成员关系及后台已预置的数据内容结合 test_data 交接信息与当前页表现确认即可，仅在原文要求或页面有矛盾时再做针对性核查。不要为了预查 DOM/样式/网络细节而连续调用 get html、get attr、get count、get box 或 network requests，也不提前执行原文操作步骤。条件确认后立即调用 record_preparation(READY, observed)，缺少必要前置时记录 FAIL；调用后由宿主直接结束前置。

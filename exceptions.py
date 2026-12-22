@@ -33,9 +33,9 @@ class PlanningOutputError(IntegrationError):
         super().__init__('OpenCode', code)
 
 
-def setup_result_uncertain(error):
-    """The request may have committed without a verified response; never retry it blindly."""
-    return (isinstance(error, TimeoutError) or (isinstance(error, IntegrationError) and error.code in {
-        'NETWORK_ERROR', 'STREAM_ERROR', 'MISSING_SQL_EXECUTION_RESULT', 'INCOMPLETE_SQL_EXECUTION',
-        'INVALID_EVENT', 'INVALID_METADATA_RESULT', 'HTTP_500', 'HTTP_502', 'HTTP_503', 'HTTP_504'})
-        or (isinstance(error, RuntimeError) and str(error) == 'DATA_CONTROL_SETUP_NOT_VERIFIED'))
+class CleanupStoppedError(RuntimeError):
+    """Cleanup work is confirmed stopped; residue remains."""
+
+    def __init__(self, details):
+        self.details = details
+        super().__init__('CLEANUP_FAILED_AFTER_STOP')

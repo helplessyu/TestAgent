@@ -1,4 +1,4 @@
-"""Shared OpenCode process ownership, command construction and native usage accounting."""
+"""Shared OpenCode process ownership and command construction."""
 import os
 from pathlib import Path
 import shutil
@@ -9,12 +9,12 @@ import time
 from exceptions import IntegrationError, IntegrationNotConfigured
 from runtime.process_ownership import create_job, resume_process
 from runtime.worker_events import WorkerEvents
-from runtime.metrics import start_model_request, observe_usage, finish_model_request
 from tools.opencode_dependencies import prepare_dependencies
 
 
 class OpenCodeProcess:
     agent_name = 'sql-generator'
+    timeout_code = 'TIMEOUT_OR_CANCELLED'
 
     def _command(self):
         executable = shutil.which(self.config.executable)
@@ -37,7 +37,7 @@ class OpenCodeProcess:
         prepare_dependencies(directory, command[0], timeout=self.config.timeout)
         remaining = self.config.timeout - (time.monotonic() - started)
         if remaining <= 0:
-            raise IntegrationError('OpenCode', 'TIMEOUT_OR_CANCELLED')
+            raise IntegrationError('OpenCode', self.timeout_code)
         allowed = {'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP',
                    'LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'HOME', 'PROGRAMDATA',
                    'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME',
@@ -103,8 +103,9 @@ class OpenCodeProcess:
                             break
                         except subprocess.TimeoutExpired:
                             data = None
-            except (subprocess.TimeoutExpired, KeyboardInterrupt):
-                failure = IntegrationError('OpenCode', 'TIMEOUT_OR_CANCELLED')
+            except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+                code = self.timeout_code if isinstance(error, subprocess.TimeoutExpired) else 'TIMEOUT_OR_CANCELLED'
+                failure = IntegrationError('OpenCode', code)
                 failure.stdout, failure.stderr = self._stop(process, job)
                 if live:
                     failure.stdout = live.finish()
@@ -142,47 +143,3 @@ class OpenCodeProcess:
         if process.poll() is None:
             raise IntegrationError('OpenCode', 'STOP_NOT_CONFIRMED')
         return output
-
-    def _record_usage(self, events, *, failed):
-        active, call, last, step_started, count = False, None, None, None, 0
-        for event in events:
-            kind, part = event.get('type'), event.get('part', {})
-            if not isinstance(part, dict):
-                continue
-            if kind == 'step_start':
-                if active:
-                    finish_model_request(call, failed=True, completed=False)
-                call = start_model_request('OpenCode', self.config.model or None)
-                active, step_started, count = True, event.get('timestamp'), count + 1
-            elif kind == 'step_finish':
-                if not active:
-                    call = start_model_request('OpenCode', self.config.model or None)
-                    count += 1
-                tokens = part.get('tokens')
-                if isinstance(tokens, dict):
-                    usage = {}
-                    cache = tokens.get('cache') if isinstance(tokens.get('cache'), dict) else {}
-                    if all(type(n) is int and n >= 0 for n in
-                           (tokens.get('input'), cache.get('read', 0), cache.get('write', 0))):
-                        usage['prompt_tokens'] = tokens['input'] + cache.get('read', 0) + cache.get('write', 0)
-                        usage['prompt_cache_hit_tokens'] = cache.get('read', 0)
-                    if all(type(n) is int and n >= 0 for n in (tokens.get('output'), tokens.get('reasoning', 0))):
-                        usage['completion_tokens'] = tokens['output'] + tokens.get('reasoning', 0)
-                    if type(tokens.get('total')) is int and tokens['total'] >= 0:
-                        usage['total_tokens'] = tokens['total']
-                    observe_usage(call, usage)
-                finish_model_request(call)
-                if call is not None:
-                    ended = event.get('timestamp')
-                    call['duration_seconds'] = (round((ended - step_started) / 1000, 3)
-                        if type(ended) is int and type(step_started) is int and ended >= step_started else None)
-                last, active = call, False
-        if active:
-            finish_model_request(call, failed=True, completed=False)
-        elif failed:
-            if count == 0:
-                call = start_model_request('OpenCode', self.config.model or None)
-                finish_model_request(call, failed=True, completed=False)
-            elif last is not None:
-                last['failed'] = True
-

@@ -1,8 +1,9 @@
-"""受控 VALUES / generate_series INSERT；归属和清理由 Data Control 管理。"""
+"""受控 INSERT 与配套 teardown 校验；归属由 Data Control 保护。"""
 import re
 from uuid import UUID
 from contracts.data_plan import sql_signatures
-from runtime.file_storage import DIRECTORY_NAME
+from adapters import load_platform
+from tools.case_data_queries import ReferenceScan
 
 
 class Tokens:
@@ -63,10 +64,6 @@ def _value(tokens):
     return ''.join(parts)
 
 
-def data_control_teardown_sql(run_id):
-    return "SELECT data_control.cleanup_creator('%s'::uuid);" % UUID(run_id)
-
-
 def _integer(value, bits=None):
     value = int(value)
     bits = bits or (32 if -(2**31) <= value < 2**31 else 64)
@@ -101,9 +98,8 @@ def _series_value(values, count):
     return value, None
 
 
-def _series_row(tokens, columns, table):
-    if table in {'user_account', 'user_prefs', 'attachment'}:
-        raise ValueError('该表的专用宿主校验不支持 generate_series')
+def _series_row(tokens, columns, table, platform):
+    platform.validate_series(table)
     tokens.take('select')
     expressions = []
     while True:
@@ -134,50 +130,26 @@ def _series_row(tokens, columns, table):
     return row, count
 
 
-def uses_data_control_teardown(plan, run_id):
-    teardown = plan.get('teardownSql')
-    return bool(teardown) and sql_signatures(teardown) == sql_signatures(data_control_teardown_sql(run_id))
-
-
-def _scope_matches(row, where):
-    for column, expected in where.items():
-        value = row.get(column, '').strip("'")
-        if re.fullmatch(r'-?[0-9]+', expected):
-            if not re.fullmatch(r'[+-]?[0-9]+', value):
-                return False
-            value = str(int(value))
-        else:
-            try:
-                value = str(UUID(value))
-            except ValueError:
-                return False
-        if value != expected:
-            return False
-    return True
-
-
-def validate_data_plan(plan, run_id, available_tables, *, write_scopes=None,
-                       row_validator=None):
+def validate_data_plan(plan, run_id, available_tables, *, row_validator=None, column_validator=None, platform=None,
+                       allow_series=True):
+    platform = platform if platform is not None else load_platform()
     UUID(run_id)
     expected = plan.get('expectedSetupRows')
     if type(expected) is not int or not 1 <= expected <= 5000:
         raise ValueError('expectedSetupRows 必须是全部新增行数，且为 1 至 5000 的整数')
-    if not uses_data_control_teardown(plan, run_id):
-        raise ValueError('清理必须使用宿主提供的本用例 Data Control 调用')
-    tables, created_rows, total = set(), {}, 0
+    tables, total, footprint = set(), 0, []
+    scan = ReferenceScan()
     target_users = []
     inserts = sql_signatures(plan['setupSql'])
     if not inserts:
         raise ValueError('创建 SQL 不能为空')
-    for statement in inserts:
+    for number, statement in enumerate(inserts, 1):
         tokens = Tokens(statement)
         tokens.take('insert')
         tokens.take('into')
         table = tokens.table()
         if table not in available_tables:
             raise ValueError('造数目标不是隔离库现有 public 表')
-        predicates = ([scope['where'] for scope in write_scopes if scope['table'] == 'public.' + table]
-                      if write_scopes is not None else None)
         tokens.take('(')
         columns = [tokens.identifier()]
         while tokens.peek() == ',':
@@ -188,10 +160,14 @@ def validate_data_plan(plan, run_id, available_tables, *, write_scopes=None,
             raise ValueError('INSERT 列重复')
         series = tokens.peek() == 'select'
         if series:
-            series_row, count = _series_row(tokens, columns, table)
+            if not allow_series:
+                raise ValueError(f'组级造数禁止 INSERT SELECT 和 generate_series：{table}。请领号并使用多行 VALUES。')
+            series_row, count = _series_row(tokens, columns, table, platform)
         else:
             tokens.take('values')
+        scan.statement, scan.line = number, 0
         while True:
+            scan.line += 1
             if series:
                 row = series_row
             else:
@@ -204,44 +180,36 @@ def validate_data_plan(plan, run_id, available_tables, *, write_scopes=None,
                 if len(values) != len(columns):
                     raise ValueError('INSERT 列和值数量不同')
                 row = dict(zip(columns, values))
-            if table == 'user_account':
-                identity = {}
-                for field in ('username', 'email'):
-                    value = row.get(field, '')
-                    if not value.startswith("'") or not value.endswith("'"):
-                        raise ValueError('临时用户（待测目标对象）必须使用明确的用户名和邮箱')
-                    identity[field] = value[1:-1].replace("''", "'")
-                user_id = re.fullmatch(r"[1-9][0-9]*|'[1-9][0-9]*'", row.get('id', ''))
-                if user_id is None:
-                    raise ValueError('临时用户（待测目标对象）必须显式指定新 ID，供偏好和成员关系使用')
-                identity['user_id'] = row['id'].strip("'")
+            identity = platform.validate_insert(table, row)
+            if identity is not None:
                 target_users.append(identity)
-            if table == 'attachment':
-                dirname = row.get('dirname', '')
-                if dirname != 'gen_random_uuid':
-                    if (not dirname.startswith("'") or not dirname.endswith("'")
-                            or not DIRECTORY_NAME.fullmatch(dirname[1:-1].replace("''", "'"))):
-                        raise ValueError('attachment.dirname 仅允许字母、数字、下划线或连字符（或 gen_random_uuid()），不得包含空格或路径符号')
-            if row_validator is not None:
-                row_validator(table, row, created_rows)
-            if predicates is not None and not any(_scope_matches(row, where) for where in predicates):
-                raise ValueError('新增记录超出该用例声明的写入范围：public.' + table)
             tables.add(table)
+            footprint.append({'table': table, 'values': row, 'count': count if series else 1})
             total += count if series else 1
             if total > 5000:
                 raise ValueError('全部 INSERT 累计最多新增 5000 行')
+            if row_validator is not None:
+                if not series:
+                    explicit_id = re.fullmatch(r"(?:[+]?([0-9]+)|'([0-9]+)')", row.get('id', ''))
+                    if explicit_id and int(explicit_id[1] or explicit_id[2]) > 0:
+                        scan.register(table, str(int(explicit_id[1] or explicit_id[2])), row)
+                row_validator(table, row, scan)
             if series:
                 break
-            explicit_id = re.fullmatch(r"(?:[+]?([0-9]+)|'([0-9]+)')", row.get('id', ''))
-            if explicit_id and int(explicit_id[1] or explicit_id[2]) > 0:
-                created_rows[table, str(int(explicit_id[1] or explicit_id[2]))] = row
             if tokens.peek() != ',':
                 break
             tokens.take(',')
         tokens.done()
     if total != expected:
         raise ValueError('创建行数与 expectedSetupRows 不符')
-    result = {'tables': sorted(tables), 'expected_rows': total}
+    scan.finish()
+    from tools.teardown_policy import validate_teardown_sql
+    cleanup = validate_teardown_sql(plan['teardownSql'], available_tables, column_validator=column_validator,
+                                    protected_tables=platform.protected_tables)
+    if not tables <= set(cleanup['delete_tables']):
+        raise ValueError('每个 setupSql 写入表必须有配套 DELETE')
+    result = {'tables': sorted(tables), 'expected_rows': total,
+              'sql_footprint': {'writes': footprint, 'cleanup_tables': cleanup['tables']}}
     if target_users:
         result['target_users'] = target_users
     return result

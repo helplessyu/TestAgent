@@ -8,6 +8,27 @@ from config import Chat2DBConfig
 
 
 class Chat2DBCLITests(unittest.TestCase):
+    def test_auxiliary_ids_require_inspected_table_and_use_host_not_cli_process(self):
+        from tools.chat2db_cli import Chat2DBCLI
+        allocator, env = Mock(), Mock()
+        allocator.allocate.return_value = {'supported': True, 'ids': ['123']}
+        cli = Chat2DBCLI(Chat2DBConfig(data_source_id=7, database_name='boards'),
+                        environment=env, id_allocator=allocator)
+        args = ['allocate-ids', 'membership', '1', '--json']
+        with self.assertRaises(ValueError):
+            cli.run(args)
+        cli.inspected_tables.add('membership')
+        with patch('tools.chat2db_cli.subprocess.run', side_effect=AssertionError('no external process')):
+            self.assertEqual(cli.run(args)['data']['ids'], ['123'])
+        allocator.allocate.assert_called_once_with('membership', 1)
+        cli.run(['allocate-ids', 'membership', '1000', '--json'])
+        allocator.allocate.assert_called_with('membership', 1000)
+        env.query.assert_not_called()
+        for bad in (['allocate-ids', 'membership', '0', '--json'],
+                    ['allocate-ids', 'membership', '1001', '--json']):
+            with self.assertRaises(ValueError):
+                cli.run(bad)
+
     def test_skill_metadata_uses_current_http_service_without_runtime_start(self):
         from tools.chat2db_cli import Chat2DBCLI
         config = Chat2DBConfig(data_source_id=7, database_name='boards')
@@ -29,7 +50,7 @@ class Chat2DBCLITests(unittest.TestCase):
 
         config = Chat2DBConfig(data_source_id=7, database_name='boards')
         env = DirectEnvironment()
-        env.ensure = Mock(return_value={'app': {'username': "test'o"}})
+        env.ensure = Mock(return_value={'platform': '4gaboards', 'app': {'username': "test'o"}})
         env.connect = Mock(return_value=Mock(config=config))
         pair = {'user_id': '1911000000000000001', 'project_id': '1911000000000000002',
                 'board_id': '1911000000000000003', 'list_id': '1911000000000000004'}
@@ -51,7 +72,7 @@ class Chat2DBCLITests(unittest.TestCase):
         from tools.direct_environment import DirectEnvironment
 
         env = DirectEnvironment()
-        env.ensure = Mock(return_value={'app': {'username': 'test'}})
+        env.ensure = Mock(return_value={'platform': '4gaboards', 'app': {'username': 'test'}})
         env.query = Mock(return_value='{}')
         self.assertIsNone(env.boards.list_context('1900889641570010236'))
         env.query.assert_called_once()
@@ -61,22 +82,6 @@ class Chat2DBCLITests(unittest.TestCase):
         args = ['db', 'table', '--data-source-id', '7', '--database', 'boards',
                 '--schema', 'public', '--table', 'card', '--json']
         self.assertEqual(self.cli().validate(args), args)
-
-    def test_reference_samples_use_the_scheduled_record_ranges(self):
-        from tools.direct_environment import DirectEnvironment
-
-        env = DirectEnvironment()
-        env._reference_keys = Mock(return_value={'card': {'id'}})
-        env.query = Mock(return_value='[]')
-        plan = {'reads': [{'table': 'public.card', 'where': {'board_id': '101'}}], 'writes': []}
-        from schemas import RunContext
-        context = RunContext('11111111-1111-4111-8111-111111111111', 'case', Path('.'))
-        self.assertEqual(env.reference_ids('card', resource_plan=plan, context=context), [])
-        self.assertIn('t."board_id" = E\'101\'', env.query.call_args.args[0])
-        from exceptions import IntegrationNotConfigured
-        with self.assertRaises(IntegrationNotConfigured):
-            env.reference_ids('user_account', resource_plan=plan, context=context)
-        env.query.assert_called_once()
 
     def test_writes_other_targets_and_shell_commands_are_rejected(self):
         invalid = [

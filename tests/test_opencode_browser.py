@@ -37,6 +37,8 @@ class NativeBrowserTests(unittest.TestCase):
         self.tools=MemoryTools()
         self.adapter=OpenCodeBrowser(SimpleNamespace(ensure=lambda: {
             'app': {'baseUrl': 'http://127.0.0.1:1337'}}),tools=self.tools)
+        from adapters import load_platform
+        self.adapter.environment.platform = load_platform('4gaboards')
 
     def run_native(self,callback,loaded=True,answer=None,preparation=None):
         def run(prompt,directory):
@@ -263,7 +265,7 @@ class NativeBrowserTests(unittest.TestCase):
                             self.adapter._prepared_guide = None
                         else:
                             target = (Path(self.adapter.provenance['source']) if mutation == 'source_skill' else
-                                      Path(__file__).resolve().parents[1] / 'tools/opencode_browser/core_guide.txt')
+                                      Path(__file__).resolve().parents[1] / 'prompts/browser_core_guide.txt')
                             method = 'read_bytes' if mutation == 'source_skill' else 'read_text'
                             read = getattr(Path, method)
                             def changed(path, *args, **kwargs):
@@ -527,16 +529,13 @@ class NativeBrowserTests(unittest.TestCase):
             with self.assertRaises(IntegrationError):self.adapter.execute(self.case,self.context)
         self.assertFalse(self.adapter.stop(self.context))
 
-    def test_timeout_retains_returned_usage_but_excludes_private_reasoning(self):
-        from runtime.metrics import collect_metrics
+    def test_timeout_excludes_private_reasoning_from_events(self):
         def run(prompt,directory):
             error=IntegrationError('OpenCode','TIMEOUT_OR_CANCELLED')
             error.stdout=events(directory)[0]+'\n'+json.dumps({'type':'reasoning','part':{'text':'private thought'}})
             raise error
-        with collect_metrics() as tracker:
-            with patch.object(self.adapter,'_run',side_effect=run),self.assertRaises(IntegrationError):
-                self.adapter.execute(self.case,self.context)
-        self.assertEqual(tracker.snapshot()['model_usage']['total_tokens'],120)
+        with patch.object(self.adapter,'_run',side_effect=run),self.assertRaises(IntegrationError):
+            self.adapter.execute(self.case,self.context)
         public=json.loads((self.directory/'opencode-browser/events.json').read_text(encoding='utf-8'))
         self.assertNotIn('reasoning',[event['type'] for event in public])
 

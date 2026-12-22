@@ -1,0 +1,8 @@
+[sandbox_identity]
+默认可用账号属于本用例，可按原文修改或删除。新增 user_account 的 created_by_id 用当前执行账号。
+
+[default_identity]
+本阶段没有默认用例账号，不得把 test-user 返回的既有账号当成本用例数据。需要身份时在候选 SQL 中先新建 user_account，显式指定新 id，created_by_id 自引用该新 id；其他业务行引用候选中已新建的账号。
+
+[rules]
+【显式 4gaBoards 平台规则】{identity}多操作人也只能使用本用例账号。新增 user_account 使用唯一用户名/邮箱和 password=NULL；用于登录的 username 必须为 3–16 字符，使用简短唯一值，不拼接完整 UUID；同时准备 user_prefs、所需权限及成员关系。组级造数每篇至少准备一个专属账号，账号及同主键偏好分给同一篇，公共容器可以引用组内创建者，不共享登录身份。user_account/user_prefs/attachment 禁用序列。新增 attachment 时，dirname 仅允许字母、数字、下划线或连字符，也可使用 gen_random_uuid()::text，不得包含空格或路径符号。密码由宿主凭据工具按明确 user_id 初始化，不得猜哈希、返回凭据或覆盖未知密码。

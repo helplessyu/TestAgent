@@ -43,7 +43,7 @@ class Chat2DBConfig:
 class OpenCodeConfig:
     executable: str = "opencode"
     model: str = ""
-    timeout: float = 180
+    timeout: float = 300
 
 
 def load_opencode_config() -> OpenCodeConfig:
@@ -51,7 +51,7 @@ def load_opencode_config() -> OpenCodeConfig:
     config = OpenCodeConfig(
         executable=values.get("OPENCODE_EXECUTABLE", "opencode"),
         model=values.get("OPENCODE_MODEL", ""),
-        timeout=float(values.get("OPENCODE_TIMEOUT", "180")),
+        timeout=float(values.get("OPENCODE_TIMEOUT", "300")),
     )
     if not config.executable.strip() or not 1 <= config.timeout <= 1800:
         raise ValueError("OpenCode 可执行文件不能为空，超时范围为 1–1800 秒")

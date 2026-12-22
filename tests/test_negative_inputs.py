@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 from runtime.case_pages import validate_case_page
 from schemas import RunContext
-from tools.api_probe import APIProbe
+from adapters.fourgaboards.api_probe import APIProbe
 
 
 OWNER = '11111111-1111-4111-8111-111111111111'
@@ -35,6 +35,8 @@ class NegativeInputTests(TestCase):
         self.environment = SimpleNamespace(query=self.query,
             table_structure=lambda table: {'columns': [{'name': 'id', 'type': 'int8'}]},
             case_data=SimpleNamespace(sample_rows=lambda *args, **kwargs: []))
+        from adapters import load_platform
+        self.environment.platform = load_platform('4gaboards')
 
     def query(self, sql):
         # Exercise emitted SELECT logic locally; only PostgreSQL scalar casts differ.

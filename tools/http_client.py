@@ -2,7 +2,6 @@
 
 import json
 import socket
-import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -12,8 +11,6 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from exceptions import IntegrationError
-from runtime.metrics import start_model_request, observe_usage, finish_model_request
-from runtime.debug_trace import debug_exception, model_request, model_response  # DEBUG_TRACE
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -56,37 +53,16 @@ class HttpClient:
             raise IntegrationError(self.service, "NETWORK_ERROR", cause=type(cause).__name__) from None
 
     def json(self, path, payload=None):
-        # DEBUG_TRACE_BEGIN: 只记录模型正文；其他接口不复制连接配置、认证信息或响应正文。
-        started = time.monotonic()
-        metric_call = start_model_request(self.service, (payload or {}).get('model')) if path.endswith('/chat/completions') else None
-        request_id = model_request(self.service, path, payload) if path.endswith('/chat/completions') else None
         try:
             with self._bounded_open(path, payload) as response:
                 raw = response.read(self.MAX_RESPONSE + 1)
             if len(raw) > self.MAX_RESPONSE:
                 raise IntegrationError(self.service, "RESPONSE_TOO_LARGE")
-            value = json.loads(raw.decode("utf-8"))
-            observe_usage(metric_call, value.get('usage') if isinstance(value, dict) else None)
-            if request_id:
-                choices = value.get('choices', []) if isinstance(value, dict) else []
-                first = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
-                message = first.get('message')
-                content = message.get('content') if isinstance(message, dict) else None
-                model_response(self.service, request_id, content, usage=value.get('usage') if isinstance(value, dict) else None,
-                               duration_ms=round((time.monotonic() - started) * 1000),
-                               completed=first.get('finish_reason') == 'stop', completion_reason=first.get('finish_reason'))
-            return value
+            return json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeError):
             raise IntegrationError(self.service, "INVALID_JSON") from None
         except (OSError, TimeoutError, IncompleteRead) as error:
             raise IntegrationError(self.service, "NETWORK_ERROR", cause=type(error).__name__) from None
-        except IntegrationError as error:
-            debug_exception('模型或 HTTP 请求失败', error, source='tools/http_client.py · HttpClient.json',
-                            data={'request_id': request_id, 'endpoint': path})
-            raise
-        finally:
-            finish_model_request(metric_call, failed=sys.exc_info()[0] is not None)
-        # DEBUG_TRACE_END
 
     @contextmanager
     def _bounded_open(self, path, payload=None, accept='application/json'):

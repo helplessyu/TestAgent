@@ -37,19 +37,41 @@ class BrowserProgressTests(unittest.TestCase):
         self.assertIn('28', hint)
         self.assertIn('12', hint)
         self.assertIn('record_check', hint)
-        self.assertNotIn('host_hint', self.observe('get', 'attr', '@another', 'class'))
+        self.assertNotIn('本阶段已用', self.observe('get', 'attr', '@another', 'class').get('host_hint', ''))
         for _ in range(7): self.a._on_worker_event({'type': 'step_start'})
         self.assertIn('35', self.observe('get', 'attr', '@last', 'class')['host_hint'])
 
-    def test_changed_selectors_and_ineffective_actions_do_not_hide_probe_streak(self):
-        for i in range(9):
+    def test_all_actions_warn_once_at_six_and_ten_calls_without_recorded_progress(self):
+        for i in range(12):
             self.cli.return_value = {'output': 'different ' + str(i)}
-            self.assertNotIn('host_hint', self.observe('get', ('box', 'attr', 'count', 'html', 'value')[i % 5], '@' + str(i)))
-            self.observe('click', '@button')
-        hint = self.observe('is', 'visible', '@last')['host_hint']
-        self.assertIn('10', hint)
-        self.assertIn('预期', hint)
+            result = self.observe(('click', 'press', 'get', 'snapshot')[i % 4], '@' + str(i))
+            if i + 1 in (6, 10):
+                self.assertIn(str(i + 1), result['host_hint'])
+                self.assertIn('强提醒' if i + 1 == 6 else '最后提醒', result['host_hint'])
+                self.assertIn('record_check', result['host_hint'])
+            else:
+                self.assertNotIn('host_hint', result)
         self.assertEqual(self.a.checks, {})
+
+    def test_session_and_secret_tools_count_without_resetting_progress(self):
+        for _ in range(4): self.observe('click', '@button')
+        self.tools.set_session.return_value = {'authenticated': True}
+        self.a._dispatch('browser_session', {'mode': 'authenticated', 'user_id': '71'})
+        self.tools.fill_identity_secret.return_value = {'filled': True}
+        result = self.a._dispatch('fill_identity_secret', {'selector': '@password', 'user_id': '71', 'field': 'password'})
+        self.assertIn('6', result['host_hint'])
+
+    def test_failed_record_and_rejected_calls_count_without_resetting_progress(self):
+        for _ in range(5): self.observe('click', '@button')
+        with patch.object(self.a, '_capture', side_effect=RuntimeError('capture failed')):
+            with self.assertRaisesRegex(RuntimeError, '强提醒'):
+                self.a._dispatch('record_check', {'expectation_index': 1, 'status': 'PASS', 'observed': 'visible'})
+        self.assertEqual(self.a.checks, {})
+        self.cli.side_effect = ValueError('rejected')
+        for _ in range(3):
+            with self.assertRaises(ValueError): self.observe('click', '@button')
+        with self.assertRaisesRegex(ValueError, '最后提醒'):
+            self.observe('click', '@button')
 
     def test_rejected_tools_receive_real_round_budget_hint(self):
         for _ in range(28): self.a._on_worker_event({'type': 'step_start'})
@@ -107,19 +129,20 @@ class BrowserProgressTests(unittest.TestCase):
         self.assertIn('record_check', str(caught.exception))
         browser.command.assert_not_called()
 
-    def test_rejected_session_change_does_not_reset_probe_count(self):
+    def test_rejected_session_change_counts_and_delivers_last_hint_on_error(self):
         for i in range(9): self.observe('get', 'count', '@' + str(i))
         self.tools.set_session.side_effect = ValueError('identity rejected')
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, '最后提醒'):
             self.a._dispatch('browser_session', {'mode': 'authenticated', 'user_id': '71'})
-        self.assertIn('10', self.observe('get', 'count', '@last')['host_hint'])
+        self.assertNotIn('host_hint', self.observe('get', 'count', '@last'))
 
-    def test_recorded_evidence_resets_probe_count_and_all_checks_stop_budget_hints(self):
+    def test_recorded_evidence_resets_stagnation_and_all_checks_stop_budget_hints(self):
         for i in range(9): self.observe('get', 'html', '@' + str(i))
         with patch.object(self.a, '_capture', return_value=(
                 {'expectation_index': 1, 'status': 'PASS', 'observed': 'visible'}, [])):
             self.a._dispatch('record_check', {'expectation_index': 1, 'status': 'PASS', 'observed': 'visible'})
-        self.assertNotIn('host_hint', self.observe('get', 'html', '@new'))
+        for _ in range(5): self.assertNotIn('host_hint', self.observe('get', 'html', '@new'))
+        self.assertIn('6', self.observe('get', 'html', '@new')['host_hint'])
         for _ in range(35): self.a._on_worker_event({'type': 'step_start'})
         self.a.checks = {1: {}, 2: {}}
         self.assertNotIn('host_hint', self.observe('get', 'html', '@done'))

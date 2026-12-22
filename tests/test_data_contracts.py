@@ -37,6 +37,17 @@ class DataContractTests(unittest.TestCase):
                 parse_data_plan(json.dumps({**raw, **changes}))
             self.assertEqual(error.exception.code, 'INVALID_DATA_PLAN')
 
+    def test_summary_budget_applies_to_each_expected_group_member(self):
+        data = {m: {'label': 'x' * 9000} for m in ('a', 'b')}
+        raw = dict(status='READY', reason='ok', setupSql='INSERT', teardownSql='DELETE',
+                   expectedSetupRows=2, testData=data)
+        self.assertEqual(parse_data_plan(json.dumps(raw), group_members=('a', 'b'))['testData'], data)
+        with self.assertRaises(IntegrationError):
+            parse_data_plan(json.dumps(raw))
+        data['a']['label'] *= 2
+        with self.assertRaises(IntegrationError):
+            parse_data_plan(json.dumps(raw), group_members=('a', 'b'))
+
     def test_strict_json_reader_rejects_duplicate_keys_in_nested_objects(self):
         with self.assertRaises(ValueError):
             json.loads('{"testData":{"name":"a","name":"b"}}',

@@ -4,7 +4,6 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from config import Chat2DBConfig
-from exceptions import IntegrationNotConfigured
 from schemas import RunContext
 from tools.chat2db_cli import Chat2DBCLI
 from tools.direct_environment import DirectEnvironment
@@ -53,6 +52,7 @@ class SchemaEnrichmentTests(unittest.TestCase):
         self.context = RunContext(CASE, 'case', Path('.'), lease_id=OWNER)
         self.config = Chat2DBConfig(data_source_id=7, database_name='boards')
         self.env = DirectEnvironment()
+        self.env.relation_snapshot = {}
         self.env.connect = Mock(return_value=Mock(config=self.config))
         self.structure = {'columns': [{'name': 'id', 'type': 'int8'},
                                      {'name': 'board_id', 'type': 'int8'},
@@ -66,7 +66,7 @@ class SchemaEnrichmentTests(unittest.TestCase):
         self.rows = [{'id': '9007199254740993', 'board_id': '31', 'type': 'cardCreate',
                       'data': {'cardName': '本用例卡片', 'nested': {'flag': False}}}]
         # Only the database transport is replaced; CLI routing, enrichment and scoped SQL are real.
-        self.env.query = Mock(side_effect=lambda sql: json.dumps(
+        self.env.query = Mock(side_effect=lambda sql, **options: json.dumps(
             {'state': ['open', 'closed']} if 'pg_enum' in sql else self.rows))
         self.args = ['db', 'table', '--data-source-id', '7', '--database', 'boards',
                      '--schema', 'public', '--table', 'action', '--json']
@@ -123,14 +123,14 @@ class SchemaEnrichmentTests(unittest.TestCase):
         self.assertEqual(data['samples'], [])
         self.assertEqual(data['observed_values'], {})
 
-    def test_sample_filter_and_resource_ranges_are_both_applied_and_quoted(self):
-        plan = {'reads': [{'table': 'public.action', 'where': {'board_id': '31'}}], 'writes': []}
+    def test_sample_filter_preserves_ownership_and_quotes_values(self):
         cli = Chat2DBCLI(self.config, environment=self.env, context=self.context,
-                        resource_plan=plan, schema_mode='enriched')
+                        schema_mode='enriched')
         result = cli.run(self.args + ['--sample-column', 'type', '--sample-value', "card'Create"])
         self.assertTrue(result['ok'])
         sql = next(call.args[0] for call in self.env.query.call_args_list if 'data_control.resources' in call.args[0])
-        self.assertIn('t."board_id" = E\'31\'', sql)
+        self.assertIn("r.run_id='" + OWNER + "'::uuid", sql)
+        self.assertIn("r.creator_run_id='" + CASE + "'::uuid", sql)
         self.assertIn('t."type"::text = E\'card\'\'Create\'', sql)
         self.assertIn('LIMIT 2', sql)
 
@@ -151,13 +151,9 @@ class SchemaEnrichmentTests(unittest.TestCase):
         self.assertEqual(result['data']['observed_values'], {'type': ['cardCreate'], 'is_enabled': [True]})
         self.assertEqual(result['data']['samples'][0]['email'], 'own@example.invalid')
 
-    def test_sample_query_requires_case_context_and_declared_table_access(self):
+    def test_sample_query_requires_case_context(self):
         columns = self.structure['columns']
         self.assertEqual(self.env.table_samples('action', columns), [])
-        self.env.query.assert_not_called()
-        with self.assertRaises(IntegrationNotConfigured):
-            self.env.table_samples('action', columns, context=self.context,
-                                   resource_plan={'reads': [], 'writes': []})
         self.env.query.assert_not_called()
 
     def test_enum_query_uses_catalog_metadata_and_domain_base_type(self):

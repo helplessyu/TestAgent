@@ -9,8 +9,8 @@ from uuid import uuid4
 
 import bcrypt
 
-from runtime.case_identity import CaseIdentity
-from runtime.document_sandbox import DocumentSandbox
+from adapters.fourgaboards.identity import CaseIdentity
+from adapters.fourgaboards.sandbox import DocumentSandbox
 from config import BrowserConfig
 from schemas import RunContext
 from tools.browser_evidence import AgentBrowserEvidence
@@ -102,15 +102,13 @@ class CaseIdentityTests(TestCase):
             env.resources.execute_setup.assert_not_called()
 
     def test_secret_fill_uses_stdin_and_rejects_non_password_fields(self):
-        with patch('tools.browser_evidence.shutil.which', return_value='agent-browser'), \
-                patch('tools.browser_evidence.debug_event') as trace:
+        with patch('tools.browser_evidence.shutil.which', return_value='agent-browser'):
             browser = AgentBrowserEvidence({})
             browser._command = Mock(side_effect=['password', '[{"success":true}]'])
             browser.fill_secret('@password', 'private-test-secret')
             call = browser._command.call_args
             self.assertNotIn('private-test-secret', str(call.args))
             self.assertIn('private-test-secret', call.kwargs['stdin'])
-            self.assertNotIn('private-test-secret', str(trace.call_args_list))
             browser._command = Mock(return_value='text')
             with self.assertRaises(ValueError):
                 browser.fill_secret('@username', 'private-test-secret')

@@ -1,7 +1,6 @@
 import unittest
 import json
 import os
-from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -9,22 +8,17 @@ from uuid import uuid4
 
 @unittest.skipUnless(os.environ.get('E2E_BROWSER_REGISTRY_INTEGRATION') == '1', 'Opt-in real app and DB check')
 class LiveBrowserTriggerCaptureTests(unittest.TestCase):
-    def test_api_creates_are_registered_and_recovered_from_checkpoint(self):
-        from cli import RunOptions
+    def test_api_creates_are_registered_and_cleaned_after_stop(self):
         from config import _settings
         from exceptions import IntegrationError
-        from runtime.case_checkpoint import CaseCheckpoint, database_identity, recover_checkpoints
-        from runtime.document_sandbox import DocumentSandbox
-        from runtime.case_identity import CaseIdentity
+        from adapters.fourgaboards.sandbox import DocumentSandbox
+        from adapters.fourgaboards.identity import CaseIdentity
         from schemas import RunContext
-        from tests.support import make_document
         from tools.direct_environment import DirectEnvironment
         from tools.application_api import ApplicationAPI
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            document = make_document(root)
-            options = RunOptions(Path(document.source_path), root / 'report.json')
             key = _settings()['DATA_CONTROL_SIGNING_KEY']
             env = DirectEnvironment(signing_key=key)
             env.resources.verify_parallel_target(key)
@@ -33,10 +27,6 @@ class LiveBrowserTriggerCaptureTests(unittest.TestCase):
             sandbox = DocumentSandbox(env, RunContext(owner, 'registry', root))
             sandbox.open()
             try:
-                with CaseCheckpoint(document, options) as checkpoint:
-                    checkpoint.track_owner(owner, root)
-                    checkpoint.data['database'] = database_identity(env)
-                    checkpoint.save()
                 sandbox.open_case(context)
                 actor = env.state['worker']['user_id']
                 board = env.state['worker']['board_id']
@@ -82,8 +72,7 @@ class LiveBrowserTriggerCaptureTests(unittest.TestCase):
                 api.request('POST', f'/api/boards/{board}/memberships',
                             {'userId': target, 'role': 'editor', 'canComment': True})
             finally:
-                # Fresh environment reads the durable checkpoint, as after a host crash.
-                recover_checkpoints(replace(options, resume=options.output))
+                sandbox.close()
             self.assertFalse(env.resources.lock.exists())
             self.assertEqual(env.query('SELECT count(*)::text FROM public.user_account '
                                       f'WHERE id IN ({actor},{target});'), '0')

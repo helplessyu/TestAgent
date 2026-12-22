@@ -1,3 +1,5 @@
+from config import Chat2DBConfig
+from tools.chat2db_client import Chat2DBClient
 import json
 import unittest
 from pathlib import Path
@@ -6,37 +8,52 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tools.direct_environment import DirectEnvironment
-from tools.direct_data import DirectDataAgent
 from exceptions import IntegrationNotConfigured
-from schemas import PreparedData, RunContext
 
 
 class DirectModeTests(unittest.TestCase):
-    def test_model_json_insert_is_validated_frozen_and_executed_unchanged(self):
-        from tools.sql_policy import data_control_teardown_sql
 
-        run = '11111111-1111-4111-8111-111111111111'
-        sql = "INSERT INTO public.action (id,type,data) VALUES (101,'customEvent',E'{\"nested\":{\"value\":true}}'::jsonb);"
-        env, generator = Mock(), Mock()
-        env.state = {'id': 'direct'}
-        env.connect.return_value.config.data_source_id = 1
-        env.stats.side_effect = [{'ownedRows': 0}, {'ownedRows': 1}]
-        env.resources.execute_setup.return_value = {'status': 'PASS'}
-        env.resources.dry_run_setup.return_value = {'ok': True, 'rolled_back': True, 'registered_rows': 1}
-        generator.prepare.return_value = PreparedData('json-plan')
-        generator.describe.return_value = {'status': 'GENERATED', 'reason': 'model authored',
-            'setupSql': sql, 'teardownSql': data_control_teardown_sql(run),
-            'expectedSetupRows': 1, 'inspectedTables': ['action']}
-        with TemporaryDirectory() as tmp:
-            context = RunContext(run, 'case', Path(tmp))
-            agent = DirectDataAgent(env, generator)
-            prepared = agent.prepare('original scenario', context)
-            self.assertEqual(agent.describe(prepared)['setupSql'], sql)
-            agent.setup(prepared, context)
-        env.resources.execute_setup.assert_called_once_with(sql, context)
+    def test_metadata_is_assembled_from_small_cells_in_one_query(self):
+        env = DirectEnvironment()
+        env.client = Mock()
+        env.client.config.data_source_id = 1
+        env.client.config.database_name = 'test'
+        env.client.config.schema_name = 'public'
+        env.client.http.json.return_value = {'success': True, 'data': [{'success': True, 'hasNextPage': False,
+            'headerList': [{'dataType': 'CHAT2DB_ROW_NUMBER'}, {'dataType': 'TEXT'}],
+            'dataList': [[{'value': 1}, {'value': '{"one":'}], [{'value': 2}, {'value': '123}'}]]}]}
+        self.assertEqual(env.query('SELECT json_build_object(\'one\',123);', metadata=True), '{"one":123}')
+        request = env.client.http.json.call_args.args[1]
+        self.assertIn('generate_series', request['sql'])
+        self.assertIn('FOR 160', request['sql'])
+        self.assertEqual(request['pageSize'], 1000)
+
+    def test_planning_catalog_is_one_metadata_only_query(self):
+        env = DirectEnvironment()
+        catalog = {'orders': {'primary_key': ['id'], 'id_type': 'int8', 'foreign_keys': []}}
+        env.query = Mock(return_value=json.dumps(catalog))
+        self.assertEqual(env.planning_catalog(), catalog)
+        env.query.assert_called_once()
+        query = env.query.call_args.args[0]
+        self.assertIn('pg_constraint', query)
+        self.assertNotIn('public.user_account', query)
+        self.assertNotIn('FROM public.', query)
+
+    def test_target_allocation_queries_only_existence_and_rejects_unconfirmed_results(self):
+        env = DirectEnvironment()
+        env.query = Mock(side_effect=['true', 'false', ''])
+        self.assertTrue(env.target_occupied('orders', '42'))
+        self.assertFalse(env.target_occupied('orders', '43'))
+        with self.assertRaisesRegex(ValueError, '确认'):
+            env.target_occupied('orders', '44')
+        self.assertIn('SELECT EXISTS', env.query.call_args.args[0])
+        env.query.reset_mock()
+        with self.assertRaises(ValueError):
+            env.target_occupied('orders;DELETE', '42')
+        env.query.assert_not_called()
 
     def test_ui_environment_uses_original_app_without_accessing_docker(self):
-        settings = {'E2E_USERNAME': 'original-user', 'E2E_PASSWORD': 'original-password'}
+        settings = {'E2E_PLATFORM': '4gaboards', 'E2E_USERNAME': 'original-user', 'E2E_PASSWORD': 'original-password'}
         with patch('tools.direct_environment._settings', return_value=settings), \
              patch('tools.direct_environment.Chat2DBClient', side_effect=AssertionError('UI requires no database')):
             state = DirectEnvironment().ensure()
@@ -53,23 +70,10 @@ class DirectModeTests(unittest.TestCase):
                 DirectEnvironment(path).ensure()
 
     def test_missing_original_credentials_are_explicit(self):
-        with patch('tools.direct_environment._settings', return_value={}):
+        with patch('tools.direct_environment._settings', return_value={'E2E_PLATFORM': '4gaboards'}):
             with self.assertRaisesRegex(IntegrationNotConfigured, 'E2E_USERNAME'):
                 DirectEnvironment().ensure()
 
-    def test_cleanup_checks_only_this_run_without_global_snapshot(self):
-        env = Mock(spec=['stats'])
-        env.stats.return_value = {'ownedRows': 0}
-        agent = DirectDataAgent(env, Mock())
-        with TemporaryDirectory() as tmp:
-            context = RunContext('run-id', 'case#1', Path(tmp), 'source')
-            prepared = PreparedData('plan')
-            agent.plans['plan'] = {'plan': {'execution': {'environment_id': 'direct', 'data_source_id': 1}},
-                                   'context': context, 'tables': ['card'], 'frozen': {}, 'setup_started': True}
-            self.assertTrue(agent.verify_cleanup(prepared, context))
-            env.stats.return_value = {'ownedRows': 1}
-            self.assertFalse(agent.verify_cleanup(prepared, context))
-        self.assertEqual(agent.plans['plan']['plan']['execution']['verification_scope'], 'registered_rows_only')
 
     def test_scalar_query_uses_existing_chat2db_api_and_rejects_truncation(self):
         env = DirectEnvironment()
@@ -102,7 +106,7 @@ class DirectModeTests(unittest.TestCase):
 
     def test_user_context_returns_only_public_identity_without_pagination_or_global_counts(self):
         env = DirectEnvironment()
-        env.ensure = Mock(return_value={'app': {'username': 'e2ec-user'}})
+        env.ensure = Mock(return_value={'platform': '4gaboards', 'app': {'username': 'e2ec-user'}})
         env.query = Mock(return_value=json.dumps({
             'id': '12', 'username': 'e2ec-user', 'is_admin': False,
             'has_logged_in': True, 'preferences_id': '12',
@@ -117,3 +121,17 @@ class DirectModeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class DatabaseTransportTests(unittest.TestCase):
+    def test_chat2db_connection_retains_database_http_without_ai_methods(self):
+        config = Chat2DBConfig(data_source_id=7, database_name='boards')
+        client = Chat2DBClient(config)
+        for method in ('prepare', 'chat', 'describe', 'execute_sql', '_repair_plan_format'):
+            self.assertFalse(hasattr(client, method), method)
+        client.http.json = Mock(return_value={'success': True, 'data': [{'id': 7, 'port': 5432}]})
+        env = DirectEnvironment(chat2db_config=config)
+        with patch('tools.direct_environment.Chat2DBClient', return_value=client) as create:
+            self.assertIs(env.connect(), client)
+        create.assert_called_once_with(config)
+        client.http.json.assert_called_once_with('/api/connection/datasource/list?pageNo=1&pageSize=100')

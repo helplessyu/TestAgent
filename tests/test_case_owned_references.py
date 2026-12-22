@@ -1,4 +1,5 @@
 import json
+from functools import partial
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory, gettempdir
@@ -9,6 +10,8 @@ from config import Chat2DBConfig
 from schemas import RunContext
 from tools.chat2db_cli import Chat2DBCLI
 from tools.direct_environment import DirectEnvironment
+from tools.sql_policy import validate_data_plan
+from tests.support import cleanup_sql, logical_snapshot
 
 
 OWNER = '11111111-1111-4111-8111-111111111111'
@@ -19,13 +22,52 @@ class CaseOwnedReferenceTests(TestCase):
     def setUp(self):
         self.context = RunContext(CASE, 'case#1', Path('.'), lease_id=OWNER)
         self.env = DirectEnvironment()
+        self.env.relation_snapshot = logical_snapshot()
         self.env.state = {'app': {'username': 'case-user'},
                           'worker': {'user_id': '11', 'project_id': '21', 'board_id': '31', 'sandbox': True}}
         self.env._reference_keys = Mock(return_value={'card': {'id', 'board_id'}})
         self.env.query = Mock(return_value='[]')
         self.env.named_parents = Mock(return_value={})
 
+    def test_candidate_cycle_requires_an_executable_insert_order(self):
+        self.env.relation_snapshot = logical_snapshot(('card', 'cover_attachment_id', 'attachment', 'id'))
+        fk = dict(column='card_id', table='card', schema='public', key='id', keys=1)
+        self.env.foreign_keys = lambda table: [fk] if table == 'attachment' else []
+        check = partial(self.env.validate_worker_row, context=self.context)
+        tables = ['attachment', 'card']
+        plan = {'setupSql': 'INSERT INTO public.card (id,cover_attachment_id) VALUES (261,346);'
+                            'INSERT INTO public.attachment (id,card_id) VALUES (346,261);',
+                'teardownSql': cleanup_sql(tables), 'expectedSetupRows': 2}
+        with self.assertRaisesRegex(ValueError, r'第 1 条.*card\.cover_attachment_id.*第 2 条.*attachment'):
+            validate_data_plan(plan, CASE, set(tables), row_validator=check)
+        plan['setupSql'] = plan['setupSql'].replace('261,346', '261,NULL')
+        validate_data_plan(plan, CASE, set(tables), row_validator=check)
+        self.env.query.assert_not_called()
+        for pair, column in [('261,NULL', 'card.cover_attachment_id'), ('346,261', 'attachment.card_id')]:
+            bad = dict(plan, setupSql=plan['setupSql'].replace(pair, pair.split(',')[0] + ',999'))
+            with self.subTest(column=column), self.assertRaisesRegex(ValueError, column):
+                validate_data_plan(bad, CASE, set(tables), row_validator=check)
+
+    def test_pending_unique_keys_are_scoped_to_the_target_column_and_candidate(self):
+        self.env.relation_snapshot = logical_snapshot(('address', 'country_code', 'country', 'code'),
+                                                      ('address', 'country_name', 'country', 'name'))
+        self.env.foreign_keys = Mock(return_value=[])
+        check = partial(self.env.validate_worker_row, context=self.context)
+        plan = {'setupSql': "INSERT INTO public.address (id,country_code,country_name) "
+                            "VALUES (1,'US','US'),(2,'US','US');",
+                'teardownSql': cleanup_sql('address'), 'expectedSetupRows': 2}
+        self.env.query.return_value = 'true'
+        validate_data_plan(plan, CASE, {'address'}, row_validator=check)
+        self.assertEqual(self.env.query.call_count, 2)
+        self.env.query.return_value = 'false'
+        with self.assertRaises(ValueError) as error:
+            validate_data_plan(plan, CASE, {'address'}, row_validator=check)
+        self.assertEqual(self.env.query.call_count, 4)
+        for column in ('country_code', 'country_name'):
+            self.assertEqual(str(error.exception).count('address.' + column), 2)
+
     def test_named_parent_uses_same_case_ownership_guard(self):
+        self.env.relation_snapshot = logical_snapshot(('action', 'board_id', 'board', 'id'))
         self.env.foreign_keys = Mock(return_value=[])
         self.env.named_parents.return_value = {'board_id': [{'column': 'board_id', 'table': 'board',
             'schema': 'public', 'key': 'id', 'keys': 1}]}
@@ -40,6 +82,8 @@ class CaseOwnedReferenceTests(TestCase):
         self.env.query.assert_not_called()
 
     def test_ambiguous_named_parent_is_rejected_and_physical_fk_takes_priority(self):
+        self.env.relation_snapshot = logical_snapshot(('action', 'board_id', 'board', 'id'),
+                                                     ('action', 'board_id', 'other', 'id'))
         parent = {'column': 'board_id', 'table': 'board', 'schema': 'public', 'key': 'id', 'keys': 1}
         self.env.named_parents.return_value = {'board_id': [parent, dict(parent, table='other')]}
         self.env.foreign_keys = Mock(return_value=[])
@@ -49,6 +93,7 @@ class CaseOwnedReferenceTests(TestCase):
         self.env.validate_worker_row('action', {'board_id': '31'}, {('board', '31'): {}}, context=self.context)
 
     def test_non_id_named_parent_uses_unique_value_and_registered_row(self):
+        self.env.relation_snapshot = logical_snapshot(('address', 'country_code', 'country', 'code'))
         self.env.foreign_keys = Mock(return_value=[])
         self.env.named_parents.return_value = {'country_code': [{'column': 'country_code', 'table': 'country',
             'schema': 'public', 'key': 'code', 'keys': 1}]}
@@ -104,7 +149,7 @@ class CaseOwnedReferenceTests(TestCase):
         self.env.reference_ids = Mock(return_value=[])
         cli = Chat2DBCLI(config, environment=self.env, context=self.context)
         self.assertTrue(cli.run(['reference-ids', 'card', '--json'])['ok'])
-        self.env.reference_ids.assert_called_once_with('card', resource_plan=None, context=self.context)
+        self.env.reference_ids.assert_called_once_with('card', context=self.context)
 
     def test_table_probe_explains_parent_dependencies_before_sql_is_generated(self):
         config = Chat2DBConfig(data_source_id=7, database_name='boards')
@@ -120,6 +165,7 @@ class CaseOwnedReferenceTests(TestCase):
         self.assertTrue(result['ok'])
         self.assertEqual(result['data']['foreign_keys'], foreign_keys)
         self.assertIn('Create missing parents', result['data']['creation_rule'])
+        self.assertEqual(result['data']['readonly_reference_tables'], [])
         self.env.query.assert_not_called()
 
     def test_generic_fk_to_an_owned_parent_is_accepted_without_project_mapping(self):
@@ -158,7 +204,7 @@ class CaseOwnedReferenceTests(TestCase):
 
 class CaseActorSandboxTests(TestCase):
     def test_default_actor_and_business_relations_are_created_together(self):
-        from runtime.document_sandbox import DocumentSandbox
+        from adapters.fourgaboards.sandbox import DocumentSandbox
         with TemporaryDirectory() as tmp:
             env = DirectEnvironment()
             app = {'username': 'stable-worker', 'password': 'stable-password'}
@@ -235,7 +281,7 @@ BEGIN
     INSERT INTO public.project (name,created_by_id) VALUES ('{root_id}',{int(existing)});
     RAISE EXCEPTION 'OWNERSHIP_GUARD_DID_NOT_FIRE';
   EXCEPTION WHEN OTHERS THEN
-    IF SQLERRM NOT LIKE 'DATA_CONTROL_FOREIGN_PARENT:%' THEN RAISE; END IF;
+    IF SQLSTATE <> '23503' OR SQLERRM NOT LIKE 'DATA_CONTROL_FOREIGN_PARENT:%' THEN RAISE; END IF;
   END;
 END $probe$;""", context)
         finally:
@@ -244,7 +290,7 @@ END $probe$;""", context)
 
     def test_owned_users_and_fks_work_but_other_creator_in_same_document_is_rejected(self):
         from uuid import uuid4
-        from runtime.document_sandbox import DocumentSandbox
+        from adapters.fourgaboards.sandbox import DocumentSandbox
         env = DirectEnvironment()
         baseline = env.ensure()['app']
         root_id = str(uuid4())

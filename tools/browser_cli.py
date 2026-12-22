@@ -128,7 +128,7 @@ class BrowserCLI:
             self.tools.ensure_browser()
         output = self.tools.browser.command(*args)
         if command == 'skills':
-            guide = Path(__file__).with_name('opencode_browser') / 'core_guide.txt'
+            guide = Path(__file__).resolve().parents[1] / 'prompts/browser_core_guide.txt'
             return self._core_guide(args, output, model_output=guide.read_text(encoding='utf-8'))
         evidence = {}
         if args[:2] == ['network', 'requests']:
