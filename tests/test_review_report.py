@@ -142,7 +142,10 @@ class ReviewReportTests(unittest.TestCase):
         schedule = report['feature_schedule']
         self.assertEqual(schedule['internal_conflicts'][0]['documents'], ['a', 'b'])
         self.assertEqual(schedule['matrix']['F1']['F1'], '×')
-        self.assertIn('集合内部成员须按资源锁错开', render_report(manifest))
+        rendered = render_report(manifest)
+        self.assertIn('D1 a（F1）', rendered)
+        self.assertIn('D2 b（F1）', rendered)
+        self.assertNotIn('功能集合建议批次', rendered)
 
     def test_feature_matrix_uses_all_members_and_respects_advisory_edges(self):
         docs = [dict(self.document(), document_id=k, scenario_id=k, resources=resources, sql_plan=None)
@@ -156,8 +159,11 @@ class ReviewReportTests(unittest.TestCase):
         self.assertEqual(plan['dependencies'], [dict(before='F3', after='F2', reason='提交回执')])
         self.assertEqual(plan['matrix']['F2']['F1'], '×')
         report = render_report(manifest)
-        self.assertIn('| F1 | — | × | ✓ | × |', report)
+        self.assertIn('## 业务功能分类', report)
+        self.assertIn('D1 a（F1）、D2 b（F1）、D4 d（F3）', report)
         self.assertIn('| F3 | F2 | 提交回执 |', report)
+        self.assertNotIn('功能集合资源冲突矩阵', report)
+        self.assertNotIn('功能集合建议批次', report)
         docs[3]['status'] = 'FAIL'
         partial = conflict_report(manifest)['feature_schedule']
         self.assertEqual(partial['incomplete'], ['F3'])
@@ -206,15 +212,20 @@ class ReviewReportTests(unittest.TestCase):
                               'dependencies': [{'before': 'abc', 'after': 'c', 'reason': '读取前置结果'}]}})
         for expected in ('## 执行场景 S′、辅助 API 与造数复用', '组级 SQL 1 套，独立 SQL 0 套，无需造数 1 篇',
                          '组内共享复用：计划新建 1 行公共数据，被成员文档共用 2 次（少建 1 行；同文档多次引用只计 1 次）。',
-                         '| 造数方式 |', '组级（group-1）', '| group-1 | project | 42 |',
+                         '| 造数方式 |', '组级（G1）', '| G1 | project | 42 |',
                          'outside · card · 验收期间卡片数量保持不变', '建议前置文档',
-                         '涉及组级租约的阻塞', '| outside | group-1 |',
+                         '涉及组级租约的阻塞', '| D1 | G1 |',
                          '共 2 个批次，单批最高可并行 2 篇（可并行批次 1 个，单跑批次 1 个）',
-                         '| 可并行（2 篇） | 组 group-1（2 篇）：demo、second | 无 | 批内文档无资源冲突，可同时并行 |',
-                         '| 单跑（1 篇） | 无 | outside | 保持稳定（card），须与其他批次错开 |',
+                         '| 可并行（2 篇） | G1（2 篇）：demo、second | 无 | 批内文档无资源冲突，可同时并行 |',
+                         '| 单跑（1 篇） | 无 | D1 outside | 保持稳定（card），须与其他批次错开 |',
                          '可并行 · 第 1 批（同批 2 篇）', '串行单跑 · 第 2 批（保持稳定：card）'):
             self.assertIn(expected, report)
         self.assertIn('辅助 API', report)
+        self.assertIn('### G1 组级 SQL 与回滚预检', report)
+        self.assertIn('[G1](#sql-G1)', report)
+        self.assertLess(report.index('## 编号与文档对照'), report.index('## 组级并行关系表'))
+        self.assertIn('### D1 未归类', report)
+        self.assertNotIn('组级 SQL 与回滚预检 group-1', report)
         self.assertIn('POST /groups/group-1/setup', report)
         self.assertIn('POST /groups/group-1/teardown', report)
         self.assertNotIn('/documents/abc/setup', report)
@@ -261,6 +272,79 @@ class ReviewReportTests(unittest.TestCase):
                          'system_notification（规则保护）：唯一索引无法精确编译，按业务模块互斥',
                          'intro · system_notification · 唯一索引无法精确编译，按业务模块互斥'):
             self.assertIn(expected, report)
+
+    def test_feature_tags_and_instance_vs_module_scopes_in_report(self):
+        shared_res_1 = tag_resources(
+            setup=['workspace', 'folder', 'item', 'account'],
+            runtime=['item'],
+            observed=['workspace', 'folder', 'item', 'account'],
+            protected=['item'],
+        )
+        shared_res_1['scopes'] = {
+            'setup': {'workspace': ['workspace:101'], 'folder': ['workspace:101/folder:11'],
+                      'item': ['workspace:101/folder:11/item:21'], 'account': ['account:301']},
+            'write': {'item': ['workspace:101/folder:11/item:21']},
+            'read': {'workspace': ['workspace:101'], 'folder': ['workspace:101/folder:11'],
+                     'item': ['workspace:101/folder:11/item:21'], 'account': ['account:301']},
+            'exclusive': {'item': ['workspace:101/folder:11/item:21']},
+        }
+        shared_res_2 = tag_resources(
+            setup=['workspace', 'folder', 'item', 'account'],
+            runtime=['item'],
+            observed=['workspace', 'folder', 'item', 'account'],
+            protected=['item'],
+        )
+        shared_res_2['scopes'] = {
+            'setup': {'workspace': ['workspace:101'], 'folder': ['workspace:101/folder:12'],
+                      'item': ['workspace:101/folder:12/item:22'], 'account': ['account:302']},
+            'write': {'item': ['workspace:101/folder:12/item:22']},
+            'read': {'workspace': ['workspace:101'], 'folder': ['workspace:101/folder:12'],
+                     'item': ['workspace:101/folder:12/item:22'], 'account': ['account:302']},
+            'exclusive': {'item': ['workspace:101/folder:12/item:22']},
+        }
+        unscoped_res = tag_resources(
+            setup=['workspace', 'item', 'account'],
+            runtime=['item', 'audit_log'],
+            observed=['workspace', 'item', 'account'],
+        )
+        unscoped_res['scopes'] = {
+            'setup': {'workspace': ['workspace:202'], 'item': ['workspace:202/item:31'], 'account': ['account:401']},
+            'read': {'workspace': ['workspace:202'], 'account': ['account:401']},
+        }
+        g1 = dict(self.document(), document_id='d1', scenario_id='doc-one', resources=shared_res_1,
+                  sql_plan={'group_id': 'grp-1', 'testData': {'ws': {'table': 'workspace', 'id': '101'}}})
+        g2 = dict(self.document(), document_id='d2', scenario_id='doc-two', resources=shared_res_2,
+                  sql_plan={'group_id': 'grp-1', 'testData': {'ws': {'table': 'workspace', 'id': '101'}}})
+        d3 = dict(self.document(), document_id='d3', scenario_id='doc-three', resources=unscoped_res)
+        group = {'testData': {'d1': {'ws': {'table': 'workspace', 'id': '101'}},
+                              'd2': {'ws': {'table': 'workspace', 'id': '101'}}},
+                 'reason': '共享工作区', 'setupSql': 'INSERT;', 'teardownSql': 'DELETE;',
+                 'preflight': {'ok': True, 'rolled_back': True, 'registered_rows': 5}}
+        manifest = {
+            'documents': [g1, g2, d3],
+            'group_plans': {'grp-1': group},
+            'scenario_plan': {
+                'features': [
+                    {'name': '主题一', 'members': ['d1', 'd3'], 'reasons': ['归类1', '归类3']},
+                    {'name': '主题二', 'members': ['d2'], 'reasons': ['归类2']},
+                ],
+                'dependencies': [],
+            },
+        }
+        report = render_report(manifest)
+        for expected in (
+            'G1（2 篇）：doc-one（F1）、doc-two（F2）',
+            'D1 doc-three（F1）',
+            '| G1 | doc-one（F1）、doc-two（F2） |',
+            'workspace:101（共享，含 folder×1、item×1）',
+            '无（全实例隔离）',
+            'workspace:202',
+            'UI 写：audit_log、item',
+            'doc-three（F1） · item · 全模块（UI 写、UI 读）',
+            '以下 2 篇：doc-one（F1）、doc-two（F2）',
+        ):
+            self.assertIn(expected, report)
+        self.assertNotIn('功能集合建议批次', report)
 
 
 if __name__ == '__main__':

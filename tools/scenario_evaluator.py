@@ -13,7 +13,7 @@ from contracts.document_scope import (check_case_targets, expand_cases, inspect_
 def validate_shared_states(states, catalog):
     if not isinstance(states, list):
         raise ValueError('shared_states 必须为数组')
-    cleaned, required, collection_modes = [], {}, {}
+    cleaned, required, collection_modes, changes = [], {}, {}, {}
     for state in states:
         if not isinstance(state, dict):
             raise ValueError('shared_states 每项必须为对象')
@@ -29,7 +29,8 @@ def validate_shared_states(states, catalog):
             raise ValueError(f'shared_states[{key}].mode 必须为 stable、modify、require、mutex、append 或 destroy')
         if mode in ('append', 'destroy'):
             if key.startswith('state.') or state.get('impact') != 'container':
-                raise ValueError('append 和 destroy 必须声明真实表及容器')
+                raise ValueError(f"shared_states[{key}] 的 {mode} 要求真实表和 impact=container，"
+                                 f"当前 impact={state.get('impact')!r}，container={state.get('container')!r}")
             if mode == 'append' and key == state.get('container'):
                 raise ValueError(f'shared_states[{key}] 不能追加到自身。指定不同的父表；新增无父容器的根对象用 modify + global，移除 container')
             if mode == 'destroy' and key != state.get('container'):
@@ -64,16 +65,59 @@ def validate_shared_states(states, catalog):
                     f'{key} @ {parent} 不可同时声明 append 和 stable。'
                     '仅验证新增目标出现、修改生效、提交被拒绝或指定目标未被创建时移除 stable，保留独立新增的 append。'
                     '若同一集合既有新增又明确验收总数、为空、整体排序或完整清单，将两项合并为 modify + container。')
-        if item not in cleaned:
-            cleaned.append(item)
+        if item in cleaned:
+            continue
+        if 'container' in item and mode in ('modify', 'append', 'destroy'):
+            # A collection modification covers additions, but destruction stays explicit.
+            group = (key, item['container'], 'destroy' if mode == 'destroy' else 'write')
+            previous = changes.setdefault(group, item)
+            if previous is not item:
+                if mode == 'modify':
+                    previous['mode'] = mode
+                previous['reason'] += '；' + reason
+                continue
+        cleaned.append(item)
     return cleaned
+
+
+def _initial_states(states, targets, catalog, platform):
+    """Resolve a misplaced self claim only through a single verified ROW parent."""
+    if not isinstance(states, list) or not catalog:
+        return states
+    rows = {t['kind'] for t in targets if t['scope'] == 'ROW'}
+    result = []
+    for raw in states:
+        if not isinstance(raw, dict) or not isinstance(raw.get('key'), str):
+            return states
+        state = dict(raw)
+        key, mode, impact = state['key'], state.get('mode'), state.get('impact')
+        columns = platform.ownership_columns.get(key) if platform else None
+        parents = [fk['table'] for fk in catalog.get(key, {}).get('foreign_keys', [])
+                   if fk.get('schema') == 'public' and fk.get('keys') == ['id']
+                   and len(fk.get('columns', [])) == 1
+                   and (not platform or ((fk['columns'][0], fk['table']) not in platform.shared_audit_links
+                                         and (key, fk['columns'][0]) not in platform.reference_links))
+                   and (columns is None or fk['columns'][0] in columns)]
+        if impact == 'self' and 'container' not in state:
+            if mode == 'destroy' and key in rows:
+                state.update(impact='container', container=key)
+            elif key not in rows and mode in ('append', 'modify'):
+                owners = [p for p in parents if p in rows]
+                if len(owners) == 1:
+                    state.update(impact='container', container=owners[0])
+        elif (mode == 'append' and impact == 'account' and columns
+              and parents == [state.get('container')]):
+            state.update(impact='container')
+        result.append(state)
+    return result
 
 
 def check_self_targets(states, targets):
     rows = {t['kind'] for t in targets if t['scope'] == 'ROW'}
     for state in states:
         if state.get('impact') == 'self' and state['key'] not in rows:
-            raise ValueError('impact=self 必须对应本篇独立 ROW：' + state['key'])
+            raise ValueError('impact=self 必须对应本篇独立 ROW：' + state['key']
+                             + '。关联行未独立分配时，按实际父表声明 impact=container、container=父表名。')
 
 
 def validate_scene(document_id, plan, catalog, private_tables):
@@ -155,6 +199,7 @@ def infer_candidate(scene, rows, catalog, private_tables):
 
 class ScenarioEvaluator:
     def __init__(self, model: Optional[ModelClient] = None, *, platform=None):
+        self.platform = platform
         self.private_tables = platform.protected_tables | platform.login_tables if platform else frozenset()
         self.model = model if model is not None else ModelClient()
 
@@ -199,20 +244,17 @@ class ScenarioEvaluator:
             raise ValueError('初评结果必须为 JSON 对象')
         errors = []
         ids = [case.case_id for case in document.cases]
+        values = plan.get('resource_intent')
+        scope, target_errors = inspect_model_targets(values, ids, catalog)
         try:
+            if not target_errors:
+                plan = dict(plan, shared_states=_initial_states(plan['shared_states'], scope, catalog, self.platform))
             scene = validate_scene(document.scenario_id, plan, catalog, self.private_tables)
         except (KeyError, ValueError) as error:
             errors.append(f'场景字段校验失败：{error}')
-        values = plan.get('resource_intent')
-        scope, target_errors = inspect_model_targets(values, ids, catalog)
         errors.extend(target_errors)
         if not errors:
             check_self_targets(scene['shared_states'], scope)
-            appended = {s['container'] for s in scene['shared_states'] if s['mode'] == 'append'}
-            if any(t['kind'] in appended and t['scope'] == 'ROW' and not t['binding']
-                   and t['kind'] in scene['base_scene'].split(' > ') for t in scope):
-                errors.append('共享只读父容器不可同时声明为独立 ROW。纯新增用例无需预置目标时列入 no_row_case_ids；'
-                              '如父行本身确实是被测目标，应缩短共享路径并保留 ROW。')
         exempt = None
         numbers = plan.get('no_row_case_ids', [])
         try:

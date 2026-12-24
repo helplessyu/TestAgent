@@ -15,6 +15,16 @@ from adapters import load_platform
 from tools.case_data_queries import CaseDataQueries
 
 
+def compact_columns(data):
+    """Strip redundant default column flags to keep schema payloads concise."""
+    return {**data, 'columns': [
+        {key: value for key, value in column.items()
+         if (key in {'name', 'type', 'nullable'} or value is not None)
+         and not (key == 'identity' and value == 'NO')
+         and not (key == 'generated' and value == 'NEVER')}
+        for column in data['columns']]}
+
+
 class DirectEnvironment:
     def __init__(self, runtime=None, *, runtime_state=None, chat2db_config=None, signing_key=None):
         self.runtime = Path(runtime) if runtime else None
@@ -25,10 +35,17 @@ class DirectEnvironment:
         self._boards = None
         self.case_data = CaseDataQueries(self)
         self.resources = RunResources(self, signing_key=signing_key)
-        self._foreign_keys = {}
-        self._named_parents = {}
+        self._schema_cache_hash = None
+        self._reset_schema_cache()
         self.case_account = None
         self.relation_snapshot = None
+
+    def _reset_schema_cache(self):
+        self._table_names = None
+        self._table_structures = {}
+        self._table_enums = {}
+        self._foreign_keys = {}
+        self._named_parents = {}
 
     @property
     def platform(self):
@@ -121,8 +138,15 @@ class DirectEnvironment:
             'pageNo': 1, 'pageSize': 1000 if metadata else 100, 'single': True})
         try:
             result = envelope['data'][0]
-            if envelope.get('success') is not True or result.get('success') is not True or result.get('hasNextPage'):
-                raise ValueError('Query failed or paginated')
+            if envelope.get('success') is not True or result.get('success') is not True:
+                detail = str(result.get('message') or envelope.get('message') or '')
+                match = re.search(r'\b(?=[0-9A-Z]{0,4}\d)[0-9A-Z]{5}\b', detail)
+                code = str(result.get('errorCode') or '')
+                cause = ('sqlstate=' + match.group(0) if match
+                         else code if re.fullmatch(r'[A-Za-z0-9_.-]{1,40}', code) else None)
+                raise IntegrationError('Chat2DB', 'SQL_EXECUTION_FAILED', cause=cause)
+            if result.get('hasNextPage'):
+                raise IntegrationError('Chat2DB', 'INVALID_METADATA_RESULT', cause='has_next_page')
             rows = result['dataList']
             if not rows or not metadata and len(rows) != 1:
                 raise ValueError('Expected one row')
@@ -145,17 +169,32 @@ class DirectEnvironment:
                     cell = cell['value']
                 values.append(str(cell) if cell is not None else '')
             return ''.join(values)
+        except IntegrationError:
+            raise
         except (KeyError, IndexError, TypeError, ValueError):
             raise IntegrationError('Chat2DB', 'INVALID_METADATA_RESULT') from None
 
     def table_names(self):
-        return json.loads(self.query("SELECT coalesce(json_agg(tablename ORDER BY tablename),'[]'::json) "
-                                     "FROM pg_tables WHERE schemaname='public';", metadata=True))
+        if self._table_names is None:
+            self._table_names = json.loads(self.query(
+                "SELECT coalesce(json_agg(tablename ORDER BY tablename),'[]'::json) "
+                "FROM pg_tables WHERE schemaname='public';", metadata=True))
+        return list(self._table_names)
 
     def planning_catalog(self):
         """One metadata-only snapshot for semantic target mapping; no application rows."""
-        return json.loads(self.query(
+        from tools.logical_relations import fingerprint
+        catalog = json.loads(self.query(
             "SELECT coalesce(json_object_agg(t.relname,json_build_object("
+            "'_static',md5(json_build_array("
+            "(SELECT json_agg(json_build_array(a.attnotnull,a.attidentity,a.attgenerated,"
+            "pg_get_expr(d.adbin,d.adrelid),(SELECT json_agg(e.enumlabel ORDER BY e.enumsortorder) "
+            "FROM pg_enum e WHERE e.enumtypid=coalesce(nullif(ty.typbasetype,0),ty.oid))) ORDER BY a.attnum) "
+            "FROM pg_attribute a JOIN pg_type ty ON ty.oid=a.atttypid "
+            "LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum "
+            "WHERE a.attrelid=t.oid AND a.attnum>0 AND NOT a.attisdropped),"
+            "(SELECT json_agg(json_build_array(c.conname,pg_get_constraintdef(c.oid)) ORDER BY c.conname) "
+            "FROM pg_constraint c WHERE c.conrelid=t.oid))::text),"
             "'primary_key',(SELECT coalesce(json_agg(a.attname ORDER BY k.position),'[]'::json) "
             "FROM pg_constraint p CROSS JOIN LATERAL unnest(p.conkey) WITH ORDINALITY k(num,position) "
             "JOIN pg_attribute a ON a.attrelid=p.conrelid AND a.attnum=k.num "
@@ -182,6 +221,14 @@ class DirectEnvironment:
             "JOIN pg_namespace pn ON pn.oid=pt.relnamespace WHERE f.conrelid=t.oid AND f.contype='f'))),"
             "'{}'::json) FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace "
             "WHERE n.nspname='public' AND t.relkind IN ('r','p');", metadata=True))
+        # Keep cache-only metadata out of the persisted relation snapshot.
+        stamp = fingerprint(catalog)
+        for info in catalog.values():
+            info.pop('_static', None)
+        if stamp != self._schema_cache_hash:
+            self._reset_schema_cache()
+            self._schema_cache_hash = stamp
+        return catalog
 
     def prepare_relations(self, catalog, *, model=None):
         from tools.logical_relations import resolve_relations
@@ -266,22 +313,27 @@ class DirectEnvironment:
         return self.case_data.stats(run_id, lease_id=lease_id)
 
     def table_structure(self, table):
-        """Read columns and constraints of one existing public table."""
-        literal = sql_literal(table)
-        return json.loads(self.query(
-                "SELECT jsonb_build_object('columns', (SELECT coalesce(jsonb_agg("
-                "jsonb_build_object('name',column_name,'type',udt_name,'nullable',is_nullable,"
-                "'default',column_default,'identity',is_identity,'identity_generation',identity_generation,'generated',is_generated,"
-                "'max_length',character_maximum_length,'precision',numeric_precision,"
-                "'scale',numeric_scale,'domain',domain_name) "
-                "ORDER BY ordinal_position),'[]'::jsonb) FROM information_schema.columns "
-                "WHERE table_schema='public' AND table_name=" + literal
-                + " AND EXISTS (SELECT 1 FROM pg_tables WHERE schemaname='public' AND tablename=" + literal + ")), "
-                "'constraints', (SELECT coalesce(jsonb_agg(jsonb_build_object('name',c.conname,"
-                "'type',c.contype,'definition',pg_get_constraintdef(c.oid)) ORDER BY c.conname),"
-                "'[]'::jsonb) FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid "
-                "JOIN pg_namespace n ON n.oid=t.relnamespace "
-                "WHERE n.nspname='public' AND t.relname=" + literal + '));', metadata=True))
+        """Read columns and constraints of one existing public table (cached per snapshot)."""
+        if table not in self._table_structures:
+            literal = sql_literal(table)
+            data = json.loads(self.query(
+                    "SELECT jsonb_build_object('columns', (SELECT coalesce(jsonb_agg("
+                    "jsonb_build_object('name',column_name,'type',udt_name,'nullable',is_nullable,"
+                    "'default',column_default,'identity',is_identity,'identity_generation',identity_generation,'generated',is_generated,"
+                    "'max_length',character_maximum_length,'precision',numeric_precision,"
+                    "'scale',numeric_scale,'domain',domain_name) "
+                    "ORDER BY ordinal_position),'[]'::jsonb) FROM information_schema.columns "
+                    "WHERE table_schema='public' AND table_name=" + literal
+                    + " AND EXISTS (SELECT 1 FROM pg_tables WHERE schemaname='public' AND tablename=" + literal + ")), "
+                    "'constraints', (SELECT coalesce(jsonb_agg(jsonb_build_object('name',c.conname,"
+                    "'type',c.contype,'definition',pg_get_constraintdef(c.oid)) ORDER BY c.conname),"
+                    "'[]'::jsonb) FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid "
+                    "JOIN pg_namespace n ON n.oid=t.relnamespace "
+                    "WHERE n.nspname='public' AND t.relname=" + literal + '));', metadata=True))
+            if not data.get('columns'):
+                return data
+            self._table_structures[table] = data
+        return copy.deepcopy(self._table_structures[table])
 
     def test_user_context(self):
         return self.platform.test_user_context(self)
@@ -300,14 +352,42 @@ class DirectEnvironment:
 
     def table_enum_values(self, table):
         """Native enum labels, including enums used through a domain; never sampled values."""
-        return json.loads(self.query(
-            "SELECT coalesce(jsonb_object_agg(labels.column_name,labels.enum_labels),'{}'::jsonb) "
-            "FROM (SELECT a.attname AS column_name,jsonb_agg(e.enumlabel ORDER BY e.enumsortorder) AS enum_labels "
-            "FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid "
-            "JOIN pg_namespace n ON n.oid=t.relnamespace JOIN pg_type ty ON ty.oid=a.atttypid "
-            "JOIN pg_enum e ON e.enumtypid=coalesce(nullif(ty.typbasetype,0),ty.oid) "
-            "WHERE n.nspname='public' AND t.relname=" + sql_literal(table)
-            + " AND a.attnum>0 AND NOT a.attisdropped GROUP BY a.attname) labels;", metadata=True))
+        if table not in self._table_enums:
+            self._table_enums[table] = json.loads(self.query(
+                "SELECT coalesce(jsonb_object_agg(labels.column_name,labels.enum_labels),'{}'::jsonb) "
+                "FROM (SELECT a.attname AS column_name,jsonb_agg(e.enumlabel ORDER BY e.enumsortorder) AS enum_labels "
+                "FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid "
+                "JOIN pg_namespace n ON n.oid=t.relnamespace JOIN pg_type ty ON ty.oid=a.atttypid "
+                "JOIN pg_enum e ON e.enumtypid=coalesce(nullif(ty.typbasetype,0),ty.oid) "
+                "WHERE n.nspname='public' AND t.relname=" + sql_literal(table)
+                + " AND a.attnum>0 AND NOT a.attisdropped GROUP BY a.attname) labels;", metadata=True))
+        return copy.deepcopy(self._table_enums[table])
+
+    def logical_foreign_key_hints(self, table, foreign_keys):
+        physical = {key['column'] for key in foreign_keys}
+        logical = [{'column': column, 'candidates': candidates, 'ambiguous': len(candidates) > 1,
+                    'evidence': 'column name matches table_key; same type and single-column unique key'}
+                   for column, candidates in sorted(self.named_parents(table).items()) if column not in physical]
+        logical += [{'column': column, 'candidates': [parent], 'ambiguous': False,
+                     'evidence': 'validated logical relation snapshot; model mappings pending human review'}
+                    for column, parent in self.logical_parents(table).items()
+                    if column not in physical and not any(item['column'] == column for item in logical)]
+        return logical
+
+    def static_table_schema(self, table):
+        """Read cached static metadata for one public table; never includes business rows."""
+        data = self.table_structure(table)
+        if not isinstance(data, dict) or not data.get('columns'):
+            return None
+        fks = self.foreign_keys(table)
+        schema = compact_columns({**data, 'foreign_keys': fks})
+        logical = self.logical_foreign_key_hints(table, fks)
+        if logical:
+            schema['logical_foreign_keys'] = logical
+        enums = self.table_enum_values(table)
+        if enums:
+            schema['enum_values'] = enums
+        return schema
 
     def table_samples(self, table, columns, *, context=None, sample_filter=None):
         """Read at most two rows owned by this case; never fall back to historical rows."""
@@ -321,14 +401,7 @@ class DirectEnvironment:
                                          sample_filter=sample_filter)
 
     def table_enrichment(self, table, structure, *, context=None, sample_filter=None):
-        physical = {key['column'] for key in structure.get('foreign_keys', [])}
-        logical = [{'column': column, 'candidates': candidates, 'ambiguous': len(candidates) > 1,
-                    'evidence': 'column name matches table_key; same type and single-column unique key'}
-                   for column, candidates in sorted(self.named_parents(table).items()) if column not in physical]
-        logical += [{'column': column, 'candidates': [parent], 'ambiguous': False,
-                     'evidence': 'validated logical relation snapshot; model mappings pending human review'}
-                    for column, parent in self.logical_parents(table).items()
-                    if column not in physical and not any(item['column'] == column for item in logical)]
+        logical = self.logical_foreign_key_hints(table, structure.get('foreign_keys', []))
         samples = self.table_samples(table, structure['columns'],
                                      context=context, sample_filter=sample_filter)
         enum_values = self.table_enum_values(table)

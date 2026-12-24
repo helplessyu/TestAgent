@@ -24,11 +24,27 @@ from tools.planning_browser import PlanningBrowserProbe
 from tools.planning_prompt import load_prompt, planning_prompt
 
 
+PLANNING_STEP_LIMIT = 24
 PLANNING_TOOL_CALL_LIMIT = 64
 
 
 SKILL_PATH = Path('.opencode/skills/chat2db-cli')
 PROJECT_SKILL = (Path(__file__).resolve().parents[1] / SKILL_PATH).resolve()
+
+
+def _browser_evidence(events, preloaded):
+    for event in events:
+        if event['tool'] == 'chat2db_cli' and event['result'].get('ok'):
+            args = event['arguments']['args']
+            if args[:2] == ['db', 'table'] and '--table' in args and args[args.index('--table') + 1] in preloaded:
+                result = event['result']
+                dynamic = {k: v for k, v in result['data'].items()
+                           if k not in {'columns', 'constraints', 'foreign_keys', 'logical_foreign_keys',
+                                        'enum_values', 'creation_rule', 'readonly_reference_tables'}}
+                if not dynamic:
+                    continue
+                event = dict(event, result=dict(result, data=dynamic))
+        yield event
 
 
 class OpenCodeSQLGenerator(OpenCodeProcess):
@@ -50,7 +66,7 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
             permission['skill']['agent-browser'] = 'allow'
             permission['browser_cli'] = 'allow'
         config = {'permission': permission, 'share': 'disabled', 'autoupdate': False,
-                  'agent': {'sql-generator': {'mode': 'primary', 'steps': 24 - getattr(self, 'model_steps', 0),
+                  'agent': {'sql-generator': {'mode': 'primary', 'steps': PLANNING_STEP_LIMIT - getattr(self, 'model_steps', 0),
                     'description': 'Explore database and application evidence, then generate a paired SQL candidate.',
                     'prompt': load_prompt('sql_agent.txt'),
                     'permission': permission}}}
@@ -70,7 +86,7 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
         tool_dir.mkdir()
         for name in ('chat2db_cli', 'api-probe'):
             shutil.copyfile(Path(__file__).with_name('opencode_sql') / (name + '.ts'), tool_dir / (name + '.ts'))
-        provenance = {'name': 'chat2db-cli', 'version': '0.2.1-project.4', 'variant': 'project',
+        provenance = {'name': 'chat2db-cli', 'version': '0.2.1-project.5', 'variant': 'project',
                       'source': str(source), 'upstream_version': '0.2.1',
                       'upstream_source': 'https://github.com/OtterMind/Chat2DB-CLI/tree/v0.2.1/skill',
                       'sha256': hashlib.sha256(source.read_bytes()).hexdigest(), 'loaded': False}
@@ -86,7 +102,7 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
             self.browser_skill_sha256 = hashlib.sha256(browser_source.read_bytes()).hexdigest()
         return provenance
 
-    def prepare(self, request, context, *, board_target=None, id_allocator=None, group_members=()):
+    def prepare(self, request, context, *, board_target=None, id_allocator=None, group_members=(), preloaded_tables=()):
         self.group_members = group_members
         self._abort_event.clear()
         self._abort_cause = None
@@ -97,6 +113,8 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
         target_config = getattr(self.environment, 'chat2db_config', None)
         self.cli = Chat2DBCLI(config=target_config, environment=self.environment, board_target=board_target,
                              context=context, id_allocator=id_allocator)
+        if preloaded_tables:
+            self.cli.inspected_tables.update(preloaded_tables)
         self.probe = APIProbe(self.environment, context)
         self.probe_scope = None
         if self.temporary_probes:
@@ -118,7 +136,8 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
                 prompt = planning_prompt(request, context,
                     {'data_source_id': self.cli.config.data_source_id, 'database': self.cli.config.database_name,
                      'schema': self.cli.config.schema_name}, board_target,
-                    browser_enabled=self.browser_enabled, evidence=self.tool_evidence, missing=missing,
+                    browser_enabled=self.browser_enabled, missing=missing,
+                    evidence=_browser_evidence(self.tool_evidence, preloaded_tables),
                     temporary_probes=self.temporary_probes)
                 plan = self._run_stage(prompt, directory, provenance)
                 if self.probe.unsettled and plan['status'] != 'FAIL':
@@ -203,7 +222,7 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise IntegrationError('OpenCode', self.timeout_code)
-        if self.model_steps >= 24:
+        if self.model_steps >= PLANNING_STEP_LIMIT:
             raise IntegrationError('OpenCode', 'PLANNING_STEPS_EXHAUSTED')
         original_config, events, stdout, stderr = self.config, [], '', ''
         self.config = replace(self.config, timeout=remaining)
@@ -246,6 +265,7 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
 
     def _parse_events(self, events, directory):
         text, loaded, finished, session, message, active = [], None, False, None, None, False
+        steps, last_reason = 0, None
         self.browser_skill_loaded = False
         skill_dir = (directory / SKILL_PATH).resolve()
         trusted_skill_dirs = {skill_dir, PROJECT_SKILL, (self.root_directory / SKILL_PATH).resolve()}
@@ -266,6 +286,7 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
                     raise IntegrationError('OpenCode', 'INVALID_EVENT_ORDER')
                 text, finished = [], False
                 message, active = part_message, True
+                steps += 1
             elif not active or part_message != message:
                 raise IntegrationError('OpenCode', 'INVALID_EVENT_ORDER')
             elif kind == 'tool_use':
@@ -344,38 +365,52 @@ class OpenCodeSQLGenerator(OpenCodeProcess):
                 finished = False
             elif kind == 'step_finish':
                 active = False
-                finished = part.get('reason') == 'stop'
+                last_reason = part.get('reason')
+                finished = last_reason == 'stop'
                 if not finished:
                     text = []
         if not loaded:
             raise IntegrationError('OpenCode', 'SKILL_NOT_LOADED')
+        steps_exhausted = getattr(self, 'model_steps', 0) + steps >= PLANNING_STEP_LIMIT
         if not finished or active:
+            if not active and last_reason == 'length':
+                raise IntegrationError('OpenCode', 'OUTPUT_TRUNCATED')
+            if steps_exhausted and not active and last_reason == 'tool-calls':
+                raise IntegrationError('OpenCode', 'PLANNING_STEPS_EXHAUSTED')
             raise IntegrationError('OpenCode', 'INCOMPLETE_OUTPUT')
         answer = ''.join(text).strip()
         if not answer:
+            if steps_exhausted:
+                raise IntegrationError('OpenCode', 'PLANNING_STEPS_EXHAUSTED')
             raise PlanningOutputError('INCOMPLETE_OUTPUT', '正常结束的答复为空，请返回单个完整的方案 JSON 对象。')
-        return self._parse_answer(answer, group_members=self.group_members)
+        return self._parse_answer(answer, group_members=self.group_members, steps_exhausted=steps_exhausted)
 
     @staticmethod
-    def _parse_answer(answer, *, group_members=()):
+    def _parse_answer(answer, *, group_members=(), steps_exhausted=False):
         """Only errors inside the completed answer boundary may request model revision."""
-        if '{' not in answer and '达到最大步数' in answer:
-            raise IntegrationError('OpenCode', 'PLANNING_STEPS_EXHAUSTED')
         raw = repair_json(answer, return_objects=True)
         if not isinstance(raw, dict):
+            if steps_exhausted:
+                raise IntegrationError('OpenCode', 'PLANNING_STEPS_EXHAUSTED')
             raise PlanningOutputError('INVALID_DATA_PLAN', '最终答复必须是单个方案 JSON 对象。')
         # Repair may collapse duplicate keys; reject them in complete source objects.
         try:
             _, end = json.JSONDecoder(object_pairs_hook=unique_object).raw_decode(answer, answer.index('{'))
             if '{' in answer[end:]:
+                if steps_exhausted and 'status' not in raw:
+                    raise IntegrationError('OpenCode', 'PLANNING_STEPS_EXHAUSTED')
                 raise PlanningOutputError('INVALID_DATA_PLAN', '最终答复包含多个 JSON 对象，请只返回一个方案。')
         except json.JSONDecodeError:
             pass
         except ValueError:
+            if steps_exhausted and 'status' not in raw:
+                raise IntegrationError('OpenCode', 'PLANNING_STEPS_EXHAUSTED')
             raise PlanningOutputError('INVALID_DATA_PLAN', '方案 JSON 存在重复字段或缺少对象起始符。') from None
+        if steps_exhausted and 'status' not in raw:
+            raise IntegrationError('OpenCode', 'PLANNING_STEPS_EXHAUSTED')
         required = {'status', 'reason'}
         if raw.get('status') == 'READY':
-            required |= {'setupSql', 'teardownSql', 'expectedSetupRows'}
+            required |= {'setupSql', 'expectedSetupRows'}
         missing = sorted(required - raw.keys())
         if missing:
             raise PlanningOutputError('INVALID_DATA_PLAN', '方案缺少必填字段：' + ', '.join(missing))

@@ -118,6 +118,27 @@ class DirectModeTests(unittest.TestCase):
         self.assertNotIn('active_user_count', sql)
         self.assertNotIn('count(*)', sql)
 
+    def test_query_distinguishes_sql_execution_failure_with_safe_sqlstate_cause(self):
+        from exceptions import IntegrationError
+        env = DirectEnvironment()
+        env.client = Mock()
+        env.client.config = SimpleNamespace(data_source_id=12, database_name='app', schema_name='public')
+        env.client.http.json.return_value = {'success': True, 'data': [{
+            'success': False, 'message': 'ERROR: duplicate key value violates unique constraint (23505) secret=tok',
+        }]}
+        with self.assertRaises(IntegrationError) as err:
+            env.query('SELECT 1;')
+        self.assertEqual(err.exception.code, 'SQL_EXECUTION_FAILED')
+        self.assertEqual(err.exception.cause, 'sqlstate=23505')
+        self.assertNotIn('secret=tok', str(err.exception))
+        env.client.http.json.return_value = {'success': True, 'data': [{
+            'success': True, 'hasNextPage': True, 'dataList': [['x']],
+        }]}
+        with self.assertRaises(IntegrationError) as err:
+            env.query('SELECT 1;', metadata=True)
+        self.assertEqual(err.exception.code, 'INVALID_METADATA_RESULT')
+        self.assertEqual(err.exception.cause, 'has_next_page')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -98,7 +98,9 @@ class PreprocessTests(unittest.TestCase):
             options = parse_options(['preprocess', str(source), '--output', str(root / 'out')])
             with patch('workflow.preprocess.uuid4', side_effect=[
                     UUID('00000000-0000-4000-8000-000000000001'),
-                    UUID('00000000-0000-4001-8000-000000000001')]):
+                    UUID('00000000-0000-4001-8000-000000000001'),
+                    UUID('00000000-0000-4002-8000-000000000001'),
+                    UUID('00000000-0000-4003-8000-000000000001')]):
                 preprocess(options, evaluator=evaluator, data_agent=agent)
             documents = json.loads(options.output.read_text(encoding='utf-8'))['documents']
             self.assertEqual(documents[0]['target_conditions'][0]['row_id'], '2')
@@ -117,7 +119,7 @@ class PreprocessTests(unittest.TestCase):
                 parse_options(['preprocess', str(SOURCE), '--output', str(Path(directory) / 'plan.json')])
 
     def run_preprocess(self, directory, *, grouped=False, fail_first=False, release_error=False, needs_data=True,
-                       prepare_error=False, limit=None, no_database=False, pause_at=None):
+                       prepare_error=False, limit=None, no_database=False, pause_at=None, prune_mismatch=False):
         from workflow.preprocess import preprocess
         source = Path(directory) / 'input'
         source.mkdir()
@@ -176,6 +178,12 @@ class PreprocessTests(unittest.TestCase):
             calls.append('sql')
             if pause_at == 'sql' and calls.count('sql') == 1:
                 options.output.with_name('pause.request').touch()
+            mapping = json.loads(request.split('【本批及关联文档 document_id 与原文编号】')[1].splitlines()[0])
+            if group_members:
+                self.assertEqual(set(mapping), set(group_members))
+            else:
+                current_doc = request.split('【当前 document_id】')[1].splitlines()[0]
+                self.assertEqual(set(mapping), {current_doc})
             self.assertEqual(request.count('No browser probes.'), 1)
             self.assertEqual(request.count('field、value、reason'), 1)
             if group_members and grouped in ('isolate', 'locate') and calls.count('sql') == 1:
@@ -208,7 +216,7 @@ class PreprocessTests(unittest.TestCase):
                 generator.describe.return_value = {'status': 'GENERATED', 'testData': {}, 'uiAccess': {}}
                 return PreparedData(context.run_id)
             if group_members:
-                self.assertEqual(request.count('"data_requirements": "a card"'), len(group_members))
+                self.assertEqual(request.count('"data_requirements":"a card"'), len(group_members))
                 members = json.loads(request.split('【共享层级】')[1].splitlines()[0])[0]['members']
                 self.assertEqual(tuple(members), group_members)
                 if grouped == 'live' and calls.count('sql') == 1:
@@ -249,7 +257,11 @@ class PreprocessTests(unittest.TestCase):
                         if grouped == 'writer':
                             generator.describe.return_value['uiAccess'][members[0]]['writes'] = ['project']
                         else:
+                            if not prune_mismatch:
+                                env.resources.dry_run_pair.side_effect = [
+                                    dict(env.resources.dry_run_pair.return_value, registered_rows=n) for n in (5, 4, 1)]
                             generator.describe.return_value['corrections'] = [
+                                dict(document_id=members[2], field='dependencies', value=[members[1]], reason='order'),
                                 dict(document_id=members[0], field='shared_states', reason='稳定目录',
                                      value=[dict(key='board', mode='stable', impact='global', reason='核对总数')])]
                             for m in members[1:]:
@@ -258,15 +270,16 @@ class PreprocessTests(unittest.TestCase):
                     env.scope_metadata.return_value['card']['unsupported_unique'] = True
                 return PreparedData(context.run_id)
             self.assertRegex(context.evidence_dir.name, r'^[a-s]__[0-9a-f]{8}$')
-            self.assertTrue(context.evidence_dir.name.endswith('__' + context.run_id[:8]))
+            current_doc = request.split('【当前 document_id】')[1].splitlines()[0]
+            self.assertTrue(context.evidence_dir.name.endswith('__' + current_doc[:8]))
             if prepare_error:
                 raise IntegrationError('OpenCode', 'ORIGINAL_FAILURE')
             env.resources.dry_run_pair.return_value.update(registered_rows=1)
             self.assertIn('原始操作步骤', request)
             self.assertEqual(request.count('【评估阶段提出的数据需求】'), 1)
             self.assertIn('独立临时身份', request)
-            self.assertIn('"base_scene": "project > board"', request)
-            self.assertIn('"can_share_base": true', request)
+            self.assertIn('"base_scene":"project > board"', request)
+            self.assertIn('"can_share_base":true', request)
             self.assertEqual(request.count('"data_requirements"'), 1)
             generator.describe.return_value = {
                 'status': 'GENERATED', 'reason': 'candidate', 'inspectedTables': ['card'],
@@ -332,7 +345,8 @@ class PreprocessTests(unittest.TestCase):
         elif grouped == 'reject':
             self.assertEqual(generator.prepare.call_count, 2 if release_error else 4)
         elif grouped in ('partial', 'writer'):
-            self.assertEqual(generator.prepare.call_count, 3 if grouped == 'partial' else 4)
+            expected_calls = 3 if prune_mismatch else 2
+            self.assertEqual(generator.prepare.call_count, expected_calls if grouped == 'partial' else 4)
         elif grouped in ('conflict', 'global', 'truncated'):
             self.assertEqual(generator.prepare.call_count, 3)
         elif grouped == 'live':
@@ -474,6 +488,18 @@ class PreprocessTests(unittest.TestCase):
                 self.assertEqual(plan['fallbacks'][0]['members'], [first['document_id']])
                 self.assertEqual(env.resources.release.call_count, 3)
                 self.assertEqual(env.resources.dry_run_pair.call_count, 3 if mode == 'partial' else 2)
+
+                self.assertEqual(env.resources.acquire.call_count, 3)
+                if mode == 'partial':
+                    self.assertEqual(plan['dependencies'], [dict(before=others[0]['document_id'],
+                                                                 after=others[1]['document_id'], reason='order')])
+
+    def test_pruned_row_mismatch_replans_without_leaking_dependencies(self):
+        with TemporaryDirectory() as directory:
+            result, manifest, env = self.run_preprocess(directory, grouped='partial', prune_mismatch=True)
+            self.assertEqual(result, 0)
+            self.assertEqual(env.resources.dry_run_pair.call_count, 4)
+            self.assertEqual(manifest['scenario_plan']['dependencies'], [])
 
     def test_compiled_group_conflict_replans_separately(self):
         with TemporaryDirectory() as directory:
@@ -668,6 +694,27 @@ class PreprocessTests(unittest.TestCase):
         self.assertEqual(plans[0]['source_hash'], plans[1]['source_hash'])
         self.assertEqual(plans[0]['sql_plan'], plans[1]['sql_plan'])
         self.assertNotEqual(plans[0]['plan_hash'], plans[1]['plan_hash'])
+
+    def test_standalone_preflight_uses_fresh_run_id_on_resume_without_colliding_with_document_id(self):
+        from workflow.preprocess import preprocess
+        with TemporaryDirectory() as directory:
+            _, manifest, env = self.run_preprocess(directory, prepare_error=True)
+            doc_id = manifest['documents'][0]['document_id']
+            first_run_id = env.resources.acquire.call_args_list[0].args[0].run_id
+            self.assertNotEqual(first_run_id, doc_id)
+            manifest['documents'][0].update(status='ANALYZED')
+            manifest['documents'][0].pop('error', None)
+            plan_path = Path(directory) / 'out' / 'preprocess-plan.json'
+            plan_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding='utf-8')
+            env.resources.acquire.reset_mock()
+            options = parse_options(['preprocess', str(Path(directory) / 'input'), '--output',
+                                     str(Path(directory) / 'out'), '--resume'])
+            agent = Mock(environment=env)
+            agent.prepare.side_effect = RuntimeError('stop after acquire check')
+            preprocess(options, evaluator=Mock(), data_agent=agent)
+            second_run_id = agent.prepare.call_args.args[1].run_id
+            self.assertNotEqual(second_run_id, doc_id)
+            self.assertNotEqual(second_run_id, first_run_id)
 
     def test_main_routes_preprocess(self):
         from main import main

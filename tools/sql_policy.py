@@ -130,6 +130,47 @@ def _series_row(tokens, columns, table, platform):
     return row, count
 
 
+def parse_insert_header(tokens):
+    tokens.take('insert')
+    tokens.take('into')
+    table = tokens.table()
+    raw_table = tokens.values[tokens.pos - 1]
+    tokens.take('(')
+    columns, raw_columns = [], []
+    while True:
+        columns.append(tokens.identifier())
+        raw_columns.append(tokens.values[tokens.pos - 1])
+        if tokens.peek() != ',':
+            break
+        tokens.take(',')
+    tokens.take(')')
+    return table, raw_table, columns, raw_columns
+
+
+def parse_values_tuples(tokens, expected_len=None, *, raw=False):
+    tokens.take('values')
+    rows = []
+    while True:
+        tokens.take('(')
+        values = []
+        while True:
+            start = tokens.pos
+            val = _value(tokens)
+            values.append(''.join(tokens.values[start:tokens.pos]) if raw else val)
+            if tokens.peek() != ',':
+                break
+            tokens.take(',')
+        tokens.take(')')
+        if expected_len is not None and len(values) != expected_len:
+            raise ValueError('INSERT 列和值数量不同')
+        rows.append(values)
+        if tokens.peek() != ',':
+            break
+        tokens.take(',')
+    tokens.done()
+    return rows
+
+
 def validate_data_plan(plan, run_id, available_tables, *, row_validator=None, column_validator=None, platform=None,
                        allow_series=True):
     platform = platform if platform is not None else load_platform()
@@ -140,22 +181,17 @@ def validate_data_plan(plan, run_id, available_tables, *, row_validator=None, co
     tables, total, footprint = set(), 0, []
     scan = ReferenceScan()
     target_users = []
-    inserts = sql_signatures(plan['setupSql'])
-    if not inserts:
+    statements = sql_signatures(plan['setupSql'])
+    if not statements:
         raise ValueError('创建 SQL 不能为空')
-    for number, statement in enumerate(inserts, 1):
+    for number, statement in enumerate(statements, 1):
+        if statement[0] == 'update':
+            platform.validate_backfill(statement, scan)
+            continue
         tokens = Tokens(statement)
-        tokens.take('insert')
-        tokens.take('into')
-        table = tokens.table()
+        table, _, columns, _ = parse_insert_header(tokens)
         if table not in available_tables:
             raise ValueError('造数目标不是隔离库现有 public 表')
-        tokens.take('(')
-        columns = [tokens.identifier()]
-        while tokens.peek() == ',':
-            tokens.take(',')
-            columns.append(tokens.identifier())
-        tokens.take(')')
         if len(set(columns)) != len(columns):
             raise ValueError('INSERT 列重复')
         series = tokens.peek() == 'select'
@@ -163,43 +199,25 @@ def validate_data_plan(plan, run_id, available_tables, *, row_validator=None, co
             if not allow_series:
                 raise ValueError(f'组级造数禁止 INSERT SELECT 和 generate_series：{table}。请领号并使用多行 VALUES。')
             series_row, count = _series_row(tokens, columns, table, platform)
+            rows = [series_row]
         else:
-            tokens.take('values')
-        scan.statement, scan.line = number, 0
-        while True:
-            scan.line += 1
-            if series:
-                row = series_row
-            else:
-                tokens.take('(')
-                values = [_value(tokens)]
-                while tokens.peek() == ',':
-                    tokens.take(',')
-                    values.append(_value(tokens))
-                tokens.take(')')
-                if len(values) != len(columns):
-                    raise ValueError('INSERT 列和值数量不同')
-                row = dict(zip(columns, values))
+            count, rows = 1, [dict(zip(columns, vals)) for vals in parse_values_tuples(tokens, len(columns))]
+        scan.statement = number
+        for scan.line, row in enumerate(rows, 1):
             identity = platform.validate_insert(table, row)
             if identity is not None:
                 target_users.append(identity)
             tables.add(table)
-            footprint.append({'table': table, 'values': row, 'count': count if series else 1})
-            total += count if series else 1
+            footprint.append({'table': table, 'values': row, 'count': count})
+            total += count
             if total > 5000:
                 raise ValueError('全部 INSERT 累计最多新增 5000 行')
+            if not series:
+                explicit_id = re.fullmatch(r"(?:[+]?([0-9]+)|'([0-9]+)')", row.get('id', ''))
+                if explicit_id and int(explicit_id[1] or explicit_id[2]) > 0:
+                    scan.register(table, str(int(explicit_id[1] or explicit_id[2])), row)
             if row_validator is not None:
-                if not series:
-                    explicit_id = re.fullmatch(r"(?:[+]?([0-9]+)|'([0-9]+)')", row.get('id', ''))
-                    if explicit_id and int(explicit_id[1] or explicit_id[2]) > 0:
-                        scan.register(table, str(int(explicit_id[1] or explicit_id[2])), row)
                 row_validator(table, row, scan)
-            if series:
-                break
-            if tokens.peek() != ',':
-                break
-            tokens.take(',')
-        tokens.done()
     if total != expected:
         raise ValueError('创建行数与 expectedSetupRows 不符')
     scan.finish()

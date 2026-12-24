@@ -52,10 +52,20 @@ class FourGaBoards(GenericPlatform):
         if table in {'user_account', 'user_prefs', 'attachment'}:
             raise ValueError('该表的专用宿主校验不支持 generate_series')
 
+    def validate_backfill(self, statement, inserted):
+        from adapters.fourgaboards.attachments import check_cover
+        check_cover(statement, inserted)
+
+    def prepare_files(self, environment, run_id, writes):
+        from adapters.fourgaboards.attachments import prepare_attachments
+        prepare_attachments(environment, run_id, writes)
+
     def validate_insert(self, table, row):
         if table in self.protected_tables:
             raise ValueError('平台系统表禁止作为用例数据写入：' + table)
         if table == 'attachment':
+            from adapters.fourgaboards.attachments import check_fixture
+            check_fixture(row)
             dirname = row.get('dirname', '')
             if dirname != 'gen_random_uuid' and (not dirname.startswith("'") or not dirname.endswith("'")
                     or not DIRECTORY_NAME.fullmatch(dirname[1:-1].replace("''", "'"))):

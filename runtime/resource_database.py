@@ -11,6 +11,8 @@ from runtime.state_store import write_json
 from schemas import RunContext
 from tools.data_control import DataControl
 from tools.sql_policy import validate_data_plan
+from tools.planning_ids import shared_primary_keys
+from workflow.handoff import ownership_metadata
 from workflow.resource_analysis import compile_resources, protect_collisions
 from workflow.group_planning import GroupPlanning
 from workflow.scenario_planner import check_sharing
@@ -30,6 +32,7 @@ class ResourceDatabase:
             raise ValueError('Data Control 策略未就绪')
         checked_documents = []
         groups, footprints = {}, {}
+        shared_parents = None
         for item in documents:
             group_id = (item.get('sql_plan') or {}).get('group_id')
             if group_id:
@@ -72,13 +75,17 @@ class ResourceDatabase:
                 metadata = env.scope_metadata(tables) if tables else {}
                 if metadata != plan['scope_metadata']:
                     raise ValueError('数据库关系或唯一索引已变化，请重新预处理')
+                if footprint['writes'] and shared_parents is None:
+                    shared_parents = shared_primary_keys(env, env.planning_catalog())
                 if group_id:
                     topology = GroupPlanning(members, item['group_layers'], get_platform(env))
-                    topology.validate(plan, footprint, env)
+                    topology.validate_handoff(plan, footprint, env, shared_parents)
                     footprints[group_id] = footprint, metadata
             elif target_tables:
                 metadata = env.scope_metadata(target_tables)
-            locks, _ = compile_resources(item['analysis'], item['target_conditions'], footprint, metadata,
+            ownership = ownership_metadata(metadata, shared_parents or {})
+            locks, _ = compile_resources(item['analysis'], item['target_conditions'], footprint, ownership,
+                refs=plan['testData'][item['document_id']] if group_id else None,
                 platform=item['platform'], setup_tables=plan['preflight']['setup_tables'] if plan else None)
             checked_documents.append({**item, 'resources': locks, 'scope_notes': []})
         by_id = {item['document_id']: item for item in checked_documents}
@@ -150,6 +157,8 @@ class ResourceDatabase:
                 or result['registered_rows'] != (plan['expectedSetupRows'] if plan else 0))):
             raise RuntimeError('SETUP_COUNT_UNCONFIRMED')
         write_json(result, context.evidence_dir / 'setup.json')
+        if result.get('ok') is True and plan:
+            get_platform(env).prepare_files(env, context.run_id, plan['sql_footprint']['writes'])
         return result
 
     def teardown(self, item, context):

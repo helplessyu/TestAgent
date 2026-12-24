@@ -218,9 +218,124 @@ class InstanceScopes(unittest.TestCase):
             return compile_resources(analysis, [], dict(writes=rows), dict(
                 project={}, board=dict(parents={'project_id': 'project'})),
                 platform='4gaboards', refs=refs)[0]
-        self.assertEqual(compile_member()['scopes']['setup']['board'], ['project:1/board:10'])
+        scopes = compile_member()['scopes']
+        self.assertEqual(scopes['setup']['board'], ['project:1/board:10', 'project:1/board:11'])
+        self.assertEqual(scopes['read']['board'], ['project:1/board:10'])
         rows[1]['values']['project_id'] = '2'
         self.assertNotIn('board', compile_member().get('scopes', {}).get('setup', {}))
+
+    def test_sibling_sql_foreign_keys_do_not_leak_into_member_reads(self):
+        rows = [
+            dict(table='user_account', values=dict(id='1')),
+            dict(table='user_account', values=dict(id='2')),
+            dict(table='project', values=dict(id='10', created_by_id='1')),
+            dict(table='board', values=dict(id='20', project_id='10', created_by_id='2')),
+            dict(table='label', values=dict(id='30', board_id='20')),
+            dict(table='card_label', values=dict(id='40', label_id='30')),
+        ]
+        metadata = dict(
+            user_account={},
+            project=dict(parents={'created_by_id': 'user_account'}),
+            board=dict(parents={'project_id': 'project', 'created_by_id': 'user_account'}),
+            label=dict(parents={'board_id': 'board'}),
+            card_label=dict(parents={'label_id': 'label'}),
+        )
+        refs_a = {'account_a': dict(table='user_account', id='1'), 'shared_project': dict(table='project', id='10')}
+        refs_b = {'account_b': dict(table='user_account', id='2'), 'shared_project': dict(table='project', id='10'),
+                  'board_20': dict(table='board', id='20'), 'label_30': dict(table='label', id='30'),
+                  'card_label_40': dict(table='card_label', id='40')}
+        analysis_a = dict(scope_phase='SQL_AGENT_FINAL', resource_intent=[],
+                          scene=dict(base_scene='project', can_share_base=True, login_tables=['user_account'],
+                                     shared_states=[]),
+                          access=dict(reads=['project'], writes=[], unknown=[]))
+        analysis_b = dict(scope_phase='SQL_AGENT_FINAL', resource_intent=[],
+                          scene=dict(base_scene='project', can_share_base=True, login_tables=['user_account'],
+                                     shared_states=[dict(key='card', mode='modify', impact='container', container='board'),
+                                                    dict(key='user_prefs', mode='modify', impact='account')]),
+                          access=dict(reads=['project', 'board', 'label'], writes=[], unknown=[]))
+        footprint = dict(writes=rows, cleanup_tables=list(metadata))
+        res_a, _ = compile_resources(analysis_a, [], footprint, metadata, platform='4gaboards', refs=refs_a)
+        res_b, _ = compile_resources(analysis_b, [], footprint, metadata, platform='4gaboards', refs=refs_b)
+        self.assertNotIn('label', res_a['observed_tags'])
+        self.assertEqual(res_a['scopes']['read']['user_account'], ['user_account:1'])
+        self.assertEqual(res_a['scopes']['setup']['label'], ['project:10/board:20/label:30'])
+        docs = [dict(document_id='a', status='PLANNED', analysis=analysis_a, target_conditions=[],
+                     sql_plan=dict(group_id='g'), resources=res_a),
+                dict(document_id='b', status='PLANNED', analysis=analysis_b, target_conditions=[],
+                     sql_plan=dict(group_id='g'), resources=res_b)]
+        review = {'groups': [dict(base_scene='project', members=['a', 'b'])]}
+        self.assertEqual(check_sharing(review, docs), set())
+
+    def test_destroy_cascade_scopes_writes_and_blocks_global_pre_sql(self):
+        rows = [dict(table='project', values=dict(id='1')),
+                dict(table='board', values=dict(id='10', project_id='1'))]
+        metadata = dict(
+            project={},
+            board=dict(parents={'project_id': 'project'}),
+            card=dict(parents={'board_id': 'board'}),
+            attachment=dict(parents={'card_id': 'card'}),
+            audit_log={},
+        )
+        analysis = dict(scope_phase='SQL_AGENT_FINAL', resource_intent=[],
+                        scene=dict(shared_states=[dict(key='board', mode='destroy', impact='container', container='board')]),
+                        access=dict(reads=['board'], writes=['board', 'card', 'attachment', 'audit_log'], unknown=[]))
+        scopes = compile_resources(analysis, [], dict(writes=rows), metadata)[0]['scopes']
+        self.assertEqual(scopes['write']['card'], ['project:1/board:10'])
+        self.assertEqual(scopes['write']['attachment'], ['project:1/board:10'])
+        self.assertNotIn('audit_log', scopes['write'])
+
+        catalog = {
+            'project': {'foreign_keys': []},
+            'board': {'foreign_keys': [{'on_delete': 'CASCADE', 'table': 'project', 'columns': ['project_id'], 'keys': ['id']}]},
+            'card': {'foreign_keys': [{'on_delete': 'CASCADE', 'table': 'board', 'columns': ['board_id'], 'keys': ['id']}]},
+            'attachment': {'foreign_keys': [{'on_delete': 'CASCADE', 'table': 'card', 'columns': ['card_id'], 'keys': ['id']}]},
+        }
+        deleter = dict(document_id='del', target_conditions=[], analysis=dict(
+            scene=dict(base_scene='project', can_share_base=True, login_tables=[],
+                       shared_states=[dict(key='board', mode='destroy', impact='container', container='board')])))
+        global_card = dict(document_id='glb', target_conditions=[], analysis=dict(
+            scene=dict(base_scene='project > board', can_share_base=True, login_tables=[],
+                       shared_states=[dict(key='card', mode='modify', impact='global')])))
+        local_card = dict(document_id='loc', target_conditions=[], analysis=dict(
+            scene=dict(base_scene='project > board', can_share_base=True, login_tables=[],
+                       shared_states=[dict(key='card', mode='append', impact='container', container='board')])))
+        self.assertIn('card：业务模块独占', logical_conflict([deleter, global_card], 'project', catalog=catalog))
+        self.assertIsNone(logical_conflict([deleter, local_card], 'project', catalog=catalog))
+
+        catalog['card']['foreign_keys'][0]['on_delete'] = 'NO ACTION'
+        self.assertIn('card', logical_conflict([deleter, global_card], 'project', catalog=catalog))
+        deleter['platform'] = '4gaboards'
+        state = deleter['analysis']['scene']['shared_states'][0]
+        for parent, column in [('attachment', 'cover_attachment_id'), ('user_account', 'created_by_id')]:
+            state.update(key=parent, container=parent)
+            catalog[parent] = {}
+            catalog['card']['foreign_keys'] = [dict(table=parent, columns=[column])]
+            self.assertIsNone(logical_conflict([deleter, global_card], 'project', catalog=catalog))
+
+    def test_nested_append_and_bounded_self(self):
+        rows = [dict(table='project', values=dict(id='1'))]
+        target = dict(kind='project', key='p', binding=False, scope='ROW', mode='WRITE', row_id='1')
+        states = [dict(key='item', mode='append', impact='container', container='folder'),
+                  dict(key='folder', mode='append', impact='container', container='project'),
+                  dict(key='project', mode='modify', impact='self')]
+        tables = ['project', 'item']
+        risk = dict(description='side effect', reason='verified', impact='WRITE', tables=tables, bounded_tables=tables)
+        analysis = dict(resource_intent=[target], scene=dict(shared_states=states),
+                        access=dict(reads=['item'], writes=[], unknown=[risk]))
+
+        def scopes():
+            return compile_resources(analysis, [target], dict(writes=rows),
+                                     dict(project={}, folder={}, item={}))[0]['scopes']
+
+        result = scopes()
+        self.assertEqual(result['append']['item'], ['project:1'])
+        self.assertEqual(result['read']['item'], ['project:1'])
+        self.assertEqual(result['write']['project'], ['project:1'])
+        risk['bounded_tables'] = ['project']
+        self.assertNotIn('item', scopes().get('append', {}))
+        risk['bounded_tables'] = tables
+        states[1]['container'] = 'item'
+        self.assertNotIn('append', scopes())
 
     def test_unique_collision_overrides_scope(self):
         docs = []

@@ -8,10 +8,25 @@ from config import Chat2DBConfig
 
 
 class Chat2DBCLITests(unittest.TestCase):
+    def test_batch_ids_require_inspection_and_unique_integer_counts(self):
+        from tools.chat2db_cli import Chat2DBCLI
+        allocator = Mock()
+        cli = Chat2DBCLI(Chat2DBConfig(data_source_id=7, database_name='boards'),
+                         environment=Mock(), id_allocator=allocator)
+        cli.inspected_tables.update({'project', 'board'})
+        for payload in ('{}', '[]', 'null', '{', '{"project":1,"project":2}', '{"project":1,"other":2}',
+                        '{"board":true}', '{"board":1.5}', '{"board":"2"}', '{"board":0}', '{"board":1001}'):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                cli.run(['allocate-ids', payload, '--json'])
+        allocator.allocate_many.assert_not_called()
+        result = cli.run(['allocate-ids', '{"project":1,"board":2}', '--json'])
+        allocator.allocate_many.assert_called_once_with({'project': 1, 'board': 2})
+        self.assertEqual(result['data'], allocator.allocate_many.return_value)
+
     def test_auxiliary_ids_require_inspected_table_and_use_host_not_cli_process(self):
         from tools.chat2db_cli import Chat2DBCLI
         allocator, env = Mock(), Mock()
-        allocator.allocate.return_value = {'supported': True, 'ids': ['123']}
+        allocator.allocate_many.return_value = {'membership': {'supported': True, 'ids': ['123']}}
         cli = Chat2DBCLI(Chat2DBConfig(data_source_id=7, database_name='boards'),
                         environment=env, id_allocator=allocator)
         args = ['allocate-ids', 'membership', '1', '--json']
@@ -20,9 +35,9 @@ class Chat2DBCLITests(unittest.TestCase):
         cli.inspected_tables.add('membership')
         with patch('tools.chat2db_cli.subprocess.run', side_effect=AssertionError('no external process')):
             self.assertEqual(cli.run(args)['data']['ids'], ['123'])
-        allocator.allocate.assert_called_once_with('membership', 1)
+        allocator.allocate_many.assert_called_once_with({'membership': 1})
         cli.run(['allocate-ids', 'membership', '1000', '--json'])
-        allocator.allocate.assert_called_with('membership', 1000)
+        allocator.allocate_many.assert_called_with({'membership': 1000})
         env.query.assert_not_called()
         for bad in (['allocate-ids', 'membership', '0', '--json'],
                     ['allocate-ids', 'membership', '1001', '--json']):

@@ -32,6 +32,12 @@ class GenericPlatform:
     def validate_insert(self, table, row):
         return None
 
+    def validate_backfill(self, statement, inserted):
+        raise ValueError('该平台禁止 setup UPDATE')
+
+    def prepare_files(self, environment, run_id, writes):
+        pass
+
     def validate_owned_insert(self, environment, table, row):
         pass
 

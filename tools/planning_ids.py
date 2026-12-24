@@ -9,7 +9,15 @@ from tools.logical_relations import literal
 from workflow.resource_analysis import allocate_targets
 
 
-MAX_IDS_PER_REQUEST = 1000
+MAX_IDS_PER_TABLE = 1000
+
+
+def check_counts(counts):
+    if not isinstance(counts, dict) or not counts:
+        raise ValueError('allocate-ids 需要非空的表名到数量的 JSON 对象')
+    for table, count in counts.items():
+        if type(count) is not int or not 1 <= count <= MAX_IDS_PER_TABLE:
+            raise ValueError(f'{table} 辅助领号数量须为 1 至 {MAX_IDS_PER_TABLE} 的整数')
 
 
 def shared_primary_keys(environment, catalog):
@@ -149,38 +157,55 @@ class PlanningIDs:
         return self.capabilities[table]
 
     def allocate(self, table, count):
-        if type(count) is not int or not 1 <= count <= MAX_IDS_PER_REQUEST:
-            raise ValueError(f'每次辅助领号数量须为 1 至 {MAX_IDS_PER_REQUEST} 的整数')
+        return self.allocate_many({table: count})[table]
+
+    def allocate_many(self, counts):
+        check_counts(counts)
         with self.lock:
-            maximum, reason = self.capability(table)
-            if table in self.shared_parents:
-                return {'supported': False, 'ids': [], 'reuse_parent': self.shared_parents[table],
-                        'reason': '共享主键子表必须沿用本候选新建父记录的 ID，不独立领号或使用默认 ID'}
-            if maximum is None:
-                return {'supported': False, 'ids': [], 'reason': reason}
-            if sum(map(len, self.issued.values())) + count > 5000:
-                raise ValueError('单文档辅助领号总数不能超过 5000')
-            candidate = self.cursors.get(table, (self.seed & maximum) or 1)
-            chosen, scanned = [], 0
-            # Keep each occupied_ids query within the database adapter’s 200-ID limit.
-            while len(chosen) < count:
-                batch = []
-                while len(batch) < min(200, count - len(chosen)) and scanned < min(maximum, 10000):
-                    value = str(candidate)
-                    candidate = candidate % maximum + 1
-                    scanned += 1
-                    if value not in self.reserved and value not in chosen:
-                        batch.append(value)
-                if not batch:
-                    raise ValueError('未能在有界查找范围内确认足够空闲 ID')
-                occupied = self.environment.occupied_ids(table, batch)
-                if not isinstance(occupied, set) or not occupied <= set(batch):
-                    raise ValueError('无法确认辅助 ID 是否占用')
-                chosen.extend(value for value in batch if value not in occupied)
-            self.reserved.update(chosen)
-            self.issued.setdefault(table, []).extend(chosen)
-            self.cursors[table] = candidate
-            return {'supported': True, 'table': table, 'ids': chosen}
+            results, limits = {}, {}
+            for table in counts:
+                maximum, reason = self.capability(table)
+                if table in self.shared_parents:
+                    results[table] = dict(supported=False, ids=[], reuse_parent=self.shared_parents[table],
+                                          reason='共享主键子表必须沿用本候选新建父记录的 ID，不独立领号或使用默认 ID')
+                elif maximum is None:
+                    results[table] = dict(supported=False, ids=[], reason=reason)
+                else:
+                    limits[table] = maximum
+            if sum(map(len, self.issued.values())) + sum(counts[t] for t in limits) > 5000:
+                raise ValueError('单次规划辅助领号总数不能超过 5000')
+
+            # Publish only after every table has passed its occupancy checks.
+            pending, cursors = set(), {}
+            for table, maximum in limits.items():
+                ids, cursors[table] = self._choose(table, counts[table], maximum, pending)
+                pending.update(ids)
+                results[table] = dict(supported=True, table=table, ids=ids)
+            self.reserved.update(pending)
+            self.cursors.update(cursors)
+            for table in limits:
+                self.issued.setdefault(table, []).extend(results[table]['ids'])
+            return results
+
+    def _choose(self, table, count, maximum, pending):
+        candidate = self.cursors.get(table, (self.seed & maximum) or 1)
+        chosen, scanned = [], 0
+        # Keep each occupied_ids query within the database adapter’s 200-ID limit.
+        while len(chosen) < count:
+            batch = []
+            while len(batch) < min(200, count - len(chosen)) and scanned < min(maximum, 10000):
+                value = str(candidate)
+                candidate = candidate % maximum + 1
+                scanned += 1
+                if value not in self.reserved and value not in pending:
+                    batch.append(value)
+            if not batch:
+                raise ValueError('未能在有界查找范围内确认足够空闲 ID')
+            occupied = self.environment.occupied_ids(table, batch)
+            if not isinstance(occupied, set) or not occupied <= set(batch):
+                raise ValueError('无法确认辅助 ID 是否占用')
+            chosen.extend(value for value in batch if value not in occupied)
+        return chosen, candidate
 
     def validate(self, footprint):
         created, shared_used = set(), {}
@@ -203,8 +228,8 @@ class PlanningIDs:
             elif not authorized:
                 maximum, _ = self.capability(table)
                 if maximum is not None:
-                    raise ValueError('普通辅助 INSERT 必须使用本表宿主领号：allocate-ids ' + table
-                                     + ' <数量> --json；不得省略、派生或挪用其他表的 ID')
+                    raise ValueError('普通辅助 INSERT 必须使用本表宿主领号：allocate-ids {"' + table
+                                     + '":1} --json；不得省略、派生或挪用其他表的 ID')
             if authorized and identity is not None:
                 created.add((table, identity))
         self.shared_used = shared_used

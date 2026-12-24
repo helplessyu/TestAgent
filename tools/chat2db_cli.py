@@ -6,9 +6,15 @@ import shutil
 import subprocess
 
 from adapters import get_platform
+from tools.direct_environment import compact_columns
 from config import _settings, load_chat2db_config
 from exceptions import IntegrationError, IntegrationNotConfigured
-from tools.planning_ids import MAX_IDS_PER_REQUEST
+from contracts.data_plan import unique_object
+from tools.planning_ids import check_counts
+
+
+def default_schema_mode():
+    return _settings().get('CHAT2DB_SCHEMA_MODE', 'enriched')
 
 
 class Chat2DBCLI:
@@ -19,7 +25,7 @@ class Chat2DBCLI:
         self.board_target = board_target
         self.context = context
         self.id_allocator = id_allocator
-        self.schema_mode = schema_mode if schema_mode is not None else _settings().get('CHAT2DB_SCHEMA_MODE', 'enriched')
+        self.schema_mode = schema_mode if schema_mode is not None else default_schema_mode()
         if self.schema_mode not in {'basic', 'enriched'}:
             raise ValueError('CHAT2DB_SCHEMA_MODE must be basic or enriched')
         self.inspected_tables = set()
@@ -42,11 +48,19 @@ class Chat2DBCLI:
                     return args
                 raise ValueError('仅组级规划支持 split-shared <document_id> <table> <reason> --json')
             if args[0] == 'allocate-ids':
-                if (self.id_allocator is not None and len(args) == 4 and args[3] == '--json'
-                        and args[1] in self.inspected_tables and args[2].isdigit()
-                        and 1 <= int(args[2]) <= MAX_IDS_PER_REQUEST):
-                    return args
-                raise ValueError(f'先用 db table 核实表，再调用 allocate-ids <table> <1..{MAX_IDS_PER_REQUEST}> --json；仅文档预处理支持')
+                if self.id_allocator is None or args[-1] != '--json':
+                    raise ValueError('allocate-ids 仅支持文档预处理，须带 --json')
+                if len(args) == 3:
+                    counts = json.loads(args[1], object_pairs_hook=unique_object)
+                elif len(args) == 4 and args[2].isdecimal():
+                    counts = {args[1]: int(args[2])}
+                else:
+                    raise ValueError('allocate-ids <表名到数量的 JSON 对象> --json')
+                check_counts(counts)
+                missing = counts.keys() - self.inspected_tables
+                if missing:
+                    raise ValueError('先用 db table 核实表：' + ', '.join(sorted(missing)))
+                return counts
             if args in (['test-user', '--json'], ['board-list', '--json']):
                 return args
             if args[0] == 'reference-ids':
@@ -108,15 +122,17 @@ class Chat2DBCLI:
         return args
 
     def run(self, args):
-        self.validate(args)
+        validated = self.validate(args)
         if args[0] == 'revise-targets':
             return {'ok': True, 'source': 'host-id-allocator',
                     'data': self.id_allocator.revise_targets(args[1], json.loads(args[2]), args[3])}
         if args[0] == 'split-shared':
             return {'ok': True, 'source': 'host-id-allocator', 'data': self.id_allocator.split_shared(*args[1:4])}
         if args[0] == 'allocate-ids':
-            return {'ok': True, 'source': 'host-id-allocator',
-                    'data': self.id_allocator.allocate(args[1], int(args[2]))}
+            data = self.id_allocator.allocate_many(validated)
+            if len(args) == 4:
+                data = data[args[1]]
+            return {'ok': True, 'source': 'host-id-allocator', 'data': data}
         if self.environment is not None and args[-1] != '--help':
             if args[:2] in (['db', 'databases'], ['db', 'schemas']):
                 return {'ok': False, 'error': {'code': 'USE_CONFIGURED_TARGET'}}
@@ -154,19 +170,9 @@ class Chat2DBCLI:
         if result.returncode != 0 and output['ok']:
             return {'ok': False, 'error': {'code': 'CLI_PROCESS_FAILED'}}
         if output['ok'] and output.get('data') and args[:2] == ['db', 'table'] and args[-1] != '--help':
-            output = {**output, 'data': self._compact_columns(output['data'])}
+            output = {**output, 'data': compact_columns(output['data'])}
             self.inspected_tables.add(args[args.index('--table') + 1])
         return output
-
-    @staticmethod
-    def _compact_columns(data):
-        """Transport projection only; internal schema, constraints and samples stay intact."""
-        return {**data, 'columns': [
-            {key: value for key, value in column.items()
-             if (key in {'name', 'type', 'nullable'} or value is not None)
-             and not (key == 'identity' and value == 'NO')
-             and not (key == 'generated' and value == 'NEVER')}
-            for column in data['columns']]}
 
     def _probe(self, args):
         env = self.environment
@@ -190,12 +196,8 @@ class Chat2DBCLI:
                     return {'ok': False, 'error': {'code': 'TABLE_NOT_FOUND'}}
                 if self.context is not None or self.schema_mode == 'enriched':
                     data = {**data, 'foreign_keys': env.foreign_keys(table),
-                        'creation_rule': 'Before generating INSERTs, inspect target tables and required referenced tables with db table. '
-                        'Create missing parents first in the same SQL candidate, then reference their new IDs. '
-                        'Only parents already created by this case may be reused, except existing records in '
-                        'readonly_reference_tables whose write protection and existence the host verifies. '
-                        'Never write or clean these shared parents. '
-                        'Use column nullability/defaults and the original case to determine which relationships are needed.',
+                        'creation_rule': 'Create missing parents first. Reuse only current-case rows or verified '
+                                         'readonly_reference_tables. Never modify or clean shared references.',
                         'readonly_reference_tables': sorted(get_platform(env).readonly_reference_tables)}
                 if self.schema_mode == 'enriched':
                     sample_filter = ((args[args.index('--sample-column') + 1], args[args.index('--sample-value') + 1])
@@ -205,7 +207,7 @@ class Chat2DBCLI:
                     data = {**data, **env.table_enrichment(table, data,
                                                          context=self.context, sample_filter=sample_filter)}
                 self.inspected_tables.add(table)
-                data = self._compact_columns(data)
+                data = compact_columns(data)
         except (IntegrationError, IntegrationNotConfigured):
             return {'ok': False, 'error': {'code': 'CHAT2DB_PROBE_FAILED'}}
         return {'ok': True, 'source': 'chat2db-http', 'data': data}

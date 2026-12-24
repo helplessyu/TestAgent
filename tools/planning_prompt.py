@@ -6,6 +6,10 @@ from pathlib import Path
 PROMPTS_DIR = Path(__file__).resolve().parents[1] / 'prompts'
 
 
+def prompt_json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+
+
 def load_prompt(relative_path):
     return (PROMPTS_DIR / relative_path).read_text(encoding='utf-8').strip()
 
@@ -32,6 +36,6 @@ def planning_prompt(request, context, target, board_target, *, browser_enabled=F
              + sections['temporary_probes' if temporary_probes else 'persistent_probes']
              + sections['output']
              + sections['stage2' if browser_enabled else 'stage1'])
-    return rules + '\n' + json.dumps({'run_id': context.run_id, 'case_id': context.case_id,
+    return rules + '\n' + prompt_json({'run_id': context.run_id, 'case_id': context.case_id,
         'source_hash': context.source_hash, 'request': request, 'board_target': board_target,
-        'target': target, 'missing': missing, 'evidence': list(evidence)}, ensure_ascii=False)
+        'target': target, 'missing': missing, 'evidence': list(evidence)})

@@ -87,6 +87,68 @@ class GroupPlanningTests(unittest.TestCase):
         add('edit', 'card', '5', 'a', list_id='3')
         add('delete', 'card', '6', 'b', list_id='3')
 
+    def test_frozen_handoff_rechecks_shared_and_private_rows(self):
+        refs = self.group.validate(self.plan, self.footprint, self.env)
+        plan = dict(testData=refs)
+        self.group.validate_handoff(plan, self.footprint, self.env, None)
+        refs['a']['shared_project']['id'] = '99'
+        with self.assertRaises(ValueError):
+            self.group.validate_handoff(plan, self.footprint, self.env, None)
+
+    def test_prune_plan_drops_evicted_rows_and_rewrites_audit_creator(self):
+        from tools.sql_policy import validate_data_plan
+        docs = [dict(document_id=m, analysis=dict(scene=dict(base_scene='project', can_share_base=True,
+                                                             login_tables=['user_account'], shared_states=[])),
+                     target_conditions=[]) for m in ('a', 'b', 'c')]
+        layers = [dict(base_scene='project', members=['a', 'b', 'c'])]
+        group = GroupPlanning(docs, layers, load_platform('4gaboards'))
+        setup_sql = '\n'.join([
+            "INSERT INTO public.user_account (id, email, username, password) VALUES (1, 'a@t', 'ua', NULL), (2, 'b@t', 'ub', NULL), (3, 'c@t', 'uc', NULL);",
+            "INSERT INTO public.user_prefs (id) VALUES (1), (2), (3);",
+            "INSERT INTO public.project (id, created_by_id) VALUES (10, 1);",
+            "INSERT INTO public.board (id, project_id, created_by_id) VALUES (20, 10, 1), (21, 10, 2);",
+        ])
+        teardown_sql = '\n'.join([
+            f"DELETE FROM public.{t} WHERE id IN (SELECT row_id FROM data_control.resources "
+            f"WHERE run_id=current_setting('data_control.cleaning_run')::uuid "
+            f"AND creator_run_id=current_setting('data_control.cleaning_creator')::uuid "
+            f"AND table_name='{t}' AND details->>'origin'='setup' AND NOT retired);"
+            for t in ('board', 'project', 'user_prefs', 'user_account')
+        ])
+        plan = dict(
+            setupSql=setup_sql, teardownSql=teardown_sql, expectedSetupRows=9,
+            inspectedTables=['user_account', 'user_prefs', 'project', 'board'],
+            uiAccess={m: dict(reads=['project'], writes=[], unknown=[], targets={}) for m in ('a', 'b', 'c')},
+            testData={
+                'a': dict(accounts=dict(u='1'), shared=dict(project='10'), extra=dict(board=['20'])),
+                'b': dict(accounts=dict(u='2'), shared=dict(project='10'), extra=dict(board=['21'])),
+                'c': dict(accounts=dict(u='3'), shared=dict(project='10')),
+            },
+        )
+        from types import SimpleNamespace
+        env = SimpleNamespace(scope_metadata=lambda tables: {
+            t: ({'parents': {'created_by_id': 'user_account'}} if t == 'project'
+                else {'parents': {'project_id': 'project', 'created_by_id': 'user_account'}} if t == 'board'
+                else {}) for t in tables})
+        checked = validate_data_plan(plan, '00000000-0000-0000-0000-000000000001', set(plan['inspectedTables']),
+                                     platform=load_platform('4gaboards'), allow_series=False)
+        plan['testData'] = group.validate(plan, checked['sql_footprint'], env)
+        reduced = [dict(base_scene='project', members=['b', 'c'])]
+        plan['auxiliaryIds'] = dict(user_account=['1', '2', '3'], board=['20', '21'], project=['10'])
+        pruned = group.prune_plan(plan, reduced, {'a'})
+        self.assertEqual(pruned['auxiliaryIds'], dict(user_account=['2', '3'], board=['21'], project=['10']))
+        self.assertEqual(pruned['expectedSetupRows'], 6)
+        self.assertNotIn('(1,', pruned['setupSql'])
+        self.assertNotIn('(1)', pruned['setupSql'])
+        self.assertNotIn('(20,', pruned['setupSql'])
+        self.assertIn('(10, 2)', pruned['setupSql'])
+        survivors = GroupPlanning(docs[1:], reduced, load_platform('4gaboards'))
+        rechecked = validate_data_plan(pruned, '00000000-0000-0000-0000-000000000002', set(pruned['inspectedTables']),
+                                       platform=load_platform('4gaboards'), allow_series=False)
+        pruned['testData'] = survivors.validate(dict(testData=survivors.handoff_inputs(pruned['testData'], demote_shared=True)),
+                                                rechecked['sql_footprint'], env)
+        survivors.validate_handoff(pruned, rechecked['sql_footprint'], env, None)
+
     def test_shared_ancestors_with_private_logins_and_two_separate_tasks(self):
         self.group.validate(self.plan, self.footprint, self.env)
         self.assertEqual(len(self.footprint['writes']), 16)

@@ -34,6 +34,20 @@ class PlanningRepairTests(unittest.TestCase):
         self.generator.describe.return_value = self.plan
         self.agent = DirectDataAgent(self.env, self.generator)
 
+    def test_repair_omits_only_host_cleanup_unrelated_to_failure(self):
+        for phase, explicit in [('setup', False), ('teardown', False), ('setup', True)]:
+            with self.subTest(phase=phase, explicit=explicit):
+                first = dict(self.plan)
+                if not explicit:
+                    del first['teardownSql']
+                self.generator.describe.side_effect = [first, self.plan]
+                self.env.resources.dry_run_pair.side_effect = [
+                    dict(ok=False, phase=phase), dict(ok=True, registered_rows=1)]
+                self.agent.prepare('req', self.context)
+                prompt = self.generator.prepare.call_args.args[0]
+                feedback = json.loads(prompt.split('【上一候选的校验反馈】')[1].splitlines()[0])
+                self.assertEqual('teardownSql' in feedback['previous_candidate'], explicit or phase == 'teardown')
+
     def evidence(self, attempt):
         return json.loads((self.context.evidence_dir / f'data-candidate-{attempt}.json').read_text(encoding='utf-8'))
 
@@ -221,7 +235,7 @@ class PlanningRepairTests(unittest.TestCase):
         self.env.resources.dry_run_pair.assert_called_once()
         plan = self.agent.describe(prepared)
         self.assertEqual(plan['sharedPrimaryKeys'], {'user_prefs': {'parent': 'user_account', 'ids': ['77']}})
-        self.assertIn('"user_prefs": "user_account"', self.generator.prepare.call_args.args[0])
+        self.assertIn('"user_prefs":"user_account"', self.generator.prepare.call_args.args[0])
 
     def test_allocated_target_mismatch_is_repaired_before_database_preflight(self):
         first = dict(self.plan, setupSql='INSERT INTO public.board (id) VALUES (9);',

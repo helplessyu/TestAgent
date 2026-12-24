@@ -12,6 +12,7 @@ from config import BrowserConfig
 from schemas import RunContext
 from tests import test_case_identity as identity_tests
 from tools.browser_cli import BrowserCLI
+from tools.browser_evidence import BrowserCommandError
 from tools.browser_session import BrowserSession
 
 
@@ -252,6 +253,59 @@ class BrowserEntryTests(TestCase):
                 self.session.set_session(mode, **kwargs)
         self.session.browser.close.assert_not_called()
         self.session.browser.login.assert_not_called()
+
+    def test_transient_login_timeout_retries_once_with_fresh_browser(self):
+        first = self.session.browser
+        first.login.side_effect = BrowserCommandError(['auth', 'login'], 'BROWSER_COMMAND_TIMEOUT')
+        result = self.session.set_session('authenticated', user_id='71')
+        self.assertTrue(result['browser_initialized'])
+        self.assertEqual(result['host_login_user_id'], '71')
+        self.assertEqual(len(self.created), 2)
+        first.close.assert_called_once()
+        self.created[1].start.assert_called_once()
+        self.created[1].login.assert_called_once()
+        self.env.resources.execute_setup.assert_called_once()
+
+    def test_repeated_login_timeout_records_sanitized_diagnostic_without_secrets(self):
+        err = BrowserCommandError(['auth', 'login'], 'BROWSER_COMMAND_TIMEOUT')
+        original_new = self.session._new_browser
+
+        def make_failing():
+            original_new()
+            self.session.browser.login.side_effect = err
+
+        self.session.browser.login.side_effect = err
+        with patch.object(self.session, '_new_browser', side_effect=make_failing):
+            with self.assertRaises(RuntimeError) as caught:
+                self.session.set_session('authenticated', user_id='71')
+        self.assertIn('HOST_LOGIN_FAILED: BROWSER_COMMAND_TIMEOUT; auth.login', str(caught.exception))
+        saved = json.loads((self.root / 'browser-state.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['failure'], 'HOST_LOGIN_FAILED')
+        self.assertEqual(saved['failure_detail'], {'code': 'BROWSER_COMMAND_TIMEOUT', 'cause': 'auth.login'})
+        self.assertNotIn('secret', json.dumps(saved))
+
+    def test_non_transient_login_error_keeps_sanitized_type_only(self):
+        self.session.browser.login.side_effect = RuntimeError('raw-secret-password')
+        with self.assertRaises(RuntimeError) as caught:
+            self.session.set_session('authenticated', user_id='71')
+        self.assertIn('HOST_LOGIN_FAILED: RuntimeError', str(caught.exception))
+        self.assertNotIn('raw-secret-password', str(caught.exception))
+        saved = json.loads((self.root / 'browser-state.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['failure_detail'], {'error': 'RuntimeError'})
+
+    def test_browser_cli_allows_drag_with_two_targets_and_rejects_bad_args(self):
+        cli = BrowserCLI()
+        cli.tools, cli.environment, cli.context = self.session, self.env, self.context
+        cli.directory, cli.budget = self.root, BrowserConfig()
+        cli._cli(['drag', '@e1', '@e2'])
+        cli._cli(['drag', '@e1', '@e2', '--human'])
+        self.session.browser.command.assert_any_call('drag', '@e1', '@e2')
+        self.session.browser.command.assert_any_call('drag', '@e1', '@e2', '--human')
+        for bad in (['drag'], ['drag', '@e1'], ['drag', '@e1', '@e2', '@e3'],
+                    ['drag', ' ', '@e2'], ['drag', '-1', '@e2'],
+                    ['drag', '@e1', '@e2', '--force'], ['drag', '@e1', '@e2', '--session', 'x']):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                cli._cli(bad)
 
 
 class ObservationFallbackTests(TestCase):

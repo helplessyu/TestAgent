@@ -2,6 +2,16 @@
 from contracts.data_plan import sql_literal
 
 
+def _unlink_sql(child_origin):
+    return ("""UPDATE public.%I child SET %I=NULL
+        WHERE EXISTS (SELECT 1 FROM data_control.resources own WHERE own.run_id=$1
+            AND own.creator_run_id=$2 AND own.table_name=$3 AND own.row_id=child.id AND NOT own.retired
+            AND """ + child_origin + """)
+        AND EXISTS (SELECT 1 FROM public.%I parent JOIN data_control.resources r ON r.row_id=parent.id
+            WHERE r.run_id=$1 AND r.creator_run_id=$2 AND r.table_name=$4 AND NOT r.retired
+            AND coalesce(r.details->>'origin','')<>'setup' AND child.%I=parent.%I)""")
+
+
 def ui_cleanup_sql(owner, creator):
     scope = "r.run_id=$1 AND r.creator_run_id=$2 AND r.table_name=$3 AND NOT r.retired"
     count = "SELECT count(*) FROM public.%I b JOIN data_control.resources r ON r.row_id=b.id WHERE " + scope
@@ -9,16 +19,13 @@ def ui_cleanup_sql(owner, creator):
     count_setup = count + " AND r.details->>'origin'='setup'"
     delete = ("DELETE FROM public.%I b USING data_control.resources r WHERE b.id=r.row_id AND "
               + scope + " AND coalesce(r.details->>'origin','')<>'setup' %s")
-    unlink = """UPDATE public.%I child SET %I=NULL
-        WHERE EXISTS (SELECT 1 FROM data_control.resources own WHERE own.run_id=$1
-            AND own.creator_run_id=$2 AND own.table_name=$3 AND own.row_id=child.id AND NOT own.retired)
-        AND EXISTS (SELECT 1 FROM public.%I parent JOIN data_control.resources r ON r.row_id=parent.id
-            WHERE r.run_id=$1 AND r.creator_run_id=$2 AND r.table_name=$4 AND NOT r.retired
-            AND coalesce(r.details->>'origin','')<>'setup' AND child.%I=parent.%I)"""
+    unlink_setup = _unlink_sql("own.details->>'origin'='setup'")
+    unlink_ui = _unlink_sql("coalesce(own.details->>'origin','')<>'setup'")
     body = """
     DECLARE
         ui_owner uuid := @OWNER@::uuid; ui_creator uuid := @CREATOR@::uuid;
         t record; fk record; n bigint; remaining bigint; previous_count bigint;
+        unlinked bigint; unlinked_total bigint; unlink_phase integer;
         setup_before bigint := 0; setup_after bigint := 0; blockers text;
     BEGIN
         FOR t IN SELECT DISTINCT table_name FROM data_control.resources
@@ -34,29 +41,6 @@ def ui_cleanup_sql(owner, creator):
             setup_before := setup_before+n;
         END LOOP;
 
-        -- Break only verified nullable physical references to UI parents, within this creator.
-        FOR fk IN
-            SELECT child.relname AS child_table,parent.relname AS parent_table,
-                   ca.attname AS child_column,pa.attname AS parent_column
-            FROM pg_constraint f JOIN pg_class child ON child.oid=f.conrelid
-            JOIN pg_namespace cn ON cn.oid=child.relnamespace
-            JOIN pg_class parent ON parent.oid=f.confrelid
-            JOIN pg_namespace pn ON pn.oid=parent.relnamespace
-            JOIN pg_attribute ca ON ca.attrelid=child.oid AND ca.attnum=f.conkey[1]
-            JOIN pg_attribute pa ON pa.attrelid=parent.oid AND pa.attnum=f.confkey[1]
-            WHERE f.contype='f' AND cn.nspname='public' AND pn.nspname='public'
-            AND cardinality(f.conkey)=1 AND cardinality(f.confkey)=1 AND NOT ca.attnotnull
-            AND EXISTS (SELECT 1 FROM data_control.resources r WHERE r.run_id=ui_owner
-                AND r.creator_run_id=ui_creator AND NOT r.retired AND r.table_name=child.relname)
-            AND EXISTS (SELECT 1 FROM data_control.resources r WHERE r.run_id=ui_owner
-                AND r.creator_run_id=ui_creator AND NOT r.retired AND r.table_name=parent.relname
-                AND coalesce(r.details->>'origin','')<>'setup')
-        LOOP
-            EXECUTE format(@UNLINK@,fk.child_table,fk.child_column,fk.parent_table,
-                           fk.child_column,fk.parent_column)
-                USING ui_owner,ui_creator,fk.child_table,fk.parent_table;
-        END LOOP;
-
         LOOP
             remaining := 0;
             FOR t IN SELECT DISTINCT table_name FROM data_control.resources
@@ -67,7 +51,46 @@ def ui_cleanup_sql(owner, creator):
             END LOOP;
             EXIT WHEN remaining=0;
             IF previous_count IS NOT NULL AND remaining>=previous_count THEN
-                RAISE EXCEPTION 'UI_CLEANUP_DEPENDENCY_BLOCKED' USING ERRCODE='23514';
+                -- Delete leaves first; only break verified nullable physical references when stalled.
+                -- Prefer setup->UI links before UI<->UI cycles, skipping columns guarded by CHECK rules.
+                unlinked_total := 0;
+                FOR unlink_phase IN 1..2 LOOP
+                    EXIT WHEN unlink_phase=2 AND unlinked_total>0;
+                    FOR fk IN
+                        SELECT child.relname AS child_table,parent.relname AS parent_table,
+                               ca.attname AS child_column,pa.attname AS parent_column
+                        FROM pg_constraint f JOIN pg_class child ON child.oid=f.conrelid
+                        JOIN pg_namespace cn ON cn.oid=child.relnamespace
+                        JOIN pg_class parent ON parent.oid=f.confrelid
+                        JOIN pg_namespace pn ON pn.oid=parent.relnamespace
+                        JOIN pg_attribute ca ON ca.attrelid=child.oid AND ca.attnum=f.conkey[1]
+                        JOIN pg_attribute pa ON pa.attrelid=parent.oid AND pa.attnum=f.confkey[1]
+                        WHERE f.contype='f' AND cn.nspname='public' AND pn.nspname='public'
+                        AND cardinality(f.conkey)=1 AND cardinality(f.confkey)=1 AND NOT ca.attnotnull
+                        AND EXISTS (SELECT 1 FROM data_control.resources r WHERE r.run_id=ui_owner
+                            AND r.creator_run_id=ui_creator AND NOT r.retired AND r.table_name=child.relname
+                            AND ((unlink_phase=1 AND r.details->>'origin'='setup')
+                                 OR (unlink_phase=2 AND coalesce(r.details->>'origin','')<>'setup')))
+                        AND EXISTS (SELECT 1 FROM data_control.resources r WHERE r.run_id=ui_owner
+                            AND r.creator_run_id=ui_creator AND NOT r.retired AND r.table_name=parent.relname
+                            AND coalesce(r.details->>'origin','')<>'setup')
+                        ORDER BY child.relname,ca.attname,parent.relname
+                    LOOP
+                        BEGIN
+                            EXECUTE format(CASE WHEN unlink_phase=1 THEN @UNLINK_SETUP@ ELSE @UNLINK_UI@ END,
+                                           fk.child_table,fk.child_column,fk.parent_table,
+                                           fk.child_column,fk.parent_column)
+                                USING ui_owner,ui_creator,fk.child_table,fk.parent_table;
+                            GET DIAGNOSTICS unlinked = ROW_COUNT;
+                            unlinked_total := unlinked_total+unlinked;
+                        EXCEPTION WHEN check_violation THEN
+                            NULL;
+                        END;
+                    END LOOP;
+                END LOOP;
+                IF unlinked_total=0 THEN
+                    RAISE EXCEPTION 'UI_CLEANUP_DEPENDENCY_BLOCKED' USING ERRCODE='23514';
+                END IF;
             END IF;
             previous_count := remaining;
             FOR t IN SELECT DISTINCT table_name FROM data_control.resources
@@ -99,6 +122,7 @@ def ui_cleanup_sql(owner, creator):
     END;
     """
     for key, value in {'OWNER': owner, 'CREATOR': creator, 'COUNT_SETUP': count_setup,
-                       'COUNT_UI': count_ui, 'UNLINK': unlink, 'DELETE': delete}.items():
+                       'COUNT_UI': count_ui, 'UNLINK_SETUP': unlink_setup,
+                       'UNLINK_UI': unlink_ui, 'DELETE': delete}.items():
         body = body.replace('@' + key + '@', sql_literal(value))
     return body

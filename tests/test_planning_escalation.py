@@ -86,6 +86,18 @@ class PlanningEscalationTests(unittest.TestCase):
         self.assertEqual(result['status'], 'FAIL')
         self.assertEqual(self.generator.config.timeout, 180)
 
+    def test_browser_evidence_drops_only_preloaded_static_fields(self):
+        from tools.opencode_sql import _browser_evidence
+        data = dict(columns=['id'], samples=[{'id': 1}], observed_values={'id': [1]}, sample_scope='current_case')
+        def event(table):
+            return dict(tool='chat2db_cli', arguments=dict(args=['db', 'table', '--table', table]),
+                        result=dict(ok=True, data=data))
+        original = [event('a'), event('b'), dict(tool='api-probe', result=data)]
+        sent = list(_browser_evidence(original, ('a',)))
+        self.assertEqual(sent[0]['result']['data'], {k: v for k, v in data.items() if k != 'columns'})
+        self.assertIn('columns', original[0]['result']['data'])
+        self.assertEqual(sent[1:], original[1:])
+
     def test_uninspected_table_cannot_trigger_upgrade(self):
         with patch.object(self.generator, '_run', side_effect=lambda p, d: reply(need_browser(), d)) as run:
             with self.assertRaisesRegex(IntegrationError, 'BROWSER_ESCALATION_UNVERIFIED'):
@@ -153,3 +165,26 @@ class PlanningEscalationTests(unittest.TestCase):
             with self.assertRaisesRegex(IntegrationError, 'PLANNING_STEPS_EXHAUSTED'):
                 self.generator.prepare('case input', self.context)
         self.assertEqual(mocked.call_count, 1)
+
+    def test_cumulative_two_stage_step_exhaustion_is_not_misclassified_as_json_error(self):
+        calls = 0
+        def run(prompt, directory):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                self.generator.cli.inspected_tables.add('action')
+                self.generator.model_steps = 20  # +2 from stage 1 = 22 total
+                return reply(need_browser(), directory)
+            # Stage 2 uses the remaining 2 steps (22 + 2 = 24) and ends with prose apology.
+            items = events()
+            items[-2]['part']['text'] = '已达到本代理的最大步骤上限，工具已停用。'
+            output = '\n'.join(json.dumps(item) for item in items)
+            return output.replace('__STAGED_SKILL__', str(directory / '.opencode/skills/chat2db-cli')
+                                  .replace('\\', '\\\\')), '', 0
+        with patch('tools.opencode_sql.PlanningBrowserProbe') as browser, \
+                patch.object(self.generator, '_run', side_effect=run):
+            browser.return_value.close.return_value = True
+            browser.return_value.provenance = {}
+            with self.assertRaisesRegex(IntegrationError, 'PLANNING_STEPS_EXHAUSTED'):
+                self.generator.prepare('case input', self.context)
+        self.assertEqual(calls, 2)

@@ -57,11 +57,16 @@ def parse_data_plan(answer, *, group_members=()):
         if raw["status"] == "READY":
             count = raw.get("expectedSetupRows")
             empty = type(count) is int and count == 0 and isinstance(raw.get('uiAccess'), dict)
-            for key in ("setupSql", "teardownSql"):
-                if not isinstance(raw[key], str) or (not raw[key].strip() and not empty):
-                    raise ValueError("SQL 必须成对")
-                plan[key] = raw[key]
-            if empty and any(raw[k].strip() for k in ('setupSql', 'teardownSql')):
+            if not isinstance(raw.get("setupSql"), str) or (not raw["setupSql"].strip() and not empty):
+                raise ValueError("SQL 必须成对")
+            plan["setupSql"] = raw["setupSql"]
+            if "teardownSql" in raw:
+                if not isinstance(raw["teardownSql"], str):
+                    raise ValueError("teardownSql 须为字符串")
+                plan["teardownSql"] = raw["teardownSql"]
+            else:
+                plan["teardownSql"] = ""
+            if empty and any(plan[k].strip() for k in ('setupSql', 'teardownSql')):
                 raise ValueError('零行方案必须使用空 SQL 配对')
             if count is not None and (type(count) is not int or count < (0 if empty else 1)):
                 raise ValueError("非法预期行数")

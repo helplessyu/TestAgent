@@ -11,6 +11,27 @@ from tools.browser_evidence import AgentBrowserEvidence, BrowserCommandError
 from tools.origin_proxy import OriginProxy
 
 
+TRANSIENT_BROWSER_ERRORS = {'BROWSER_COMMAND_TIMEOUT', 'BROWSER_COMMAND_START_FAILED'}
+
+
+def _safe_error_detail(error):
+    if isinstance(error, BrowserCommandError):
+        detail = {'code': error.code}
+        if error.cause:
+            detail['cause'] = error.cause
+        return detail
+    if isinstance(error, IntegrationError):
+        return {'code': error.code}
+    return {'error': type(error).__name__}
+
+
+def _format_failure(reason, detail):
+    if not detail:
+        return reason
+    parts = [detail[key] for key in ('code', 'cause', 'error') if detail.get(key)]
+    return f"{reason}: {'; '.join(parts)}" if parts else reason
+
+
 class BrowserSession:
     def __init__(self, environment, headed=False):
         self.environment = environment
@@ -23,6 +44,7 @@ class BrowserSession:
         self.proxy = None
         self.identities = None
         self.failure = None
+        self.failure_detail = None
 
     @staticmethod
     def available():
@@ -34,6 +56,7 @@ class BrowserSession:
         self.proxy = None
         self.identities = None
         self.failure = None
+        self.failure_detail = None
         env = self.environment
         state = env.ensure()
         env.resources.acquire(context)
@@ -64,16 +87,22 @@ class BrowserSession:
                 'browser_initialized': self.initialized, 'host_login_user_id': self.host_login_user_id}
 
     def _save_state(self, phase):
-        write_json({'run_id': self.context.run_id, 'case_id': self.context.case_id,
-                    'session': self.browser.session, 'phase': phase, **self.status()},
-                   self.context.evidence_dir / 'browser-state.json')
+        payload = {'run_id': self.context.run_id, 'case_id': self.context.case_id,
+                   'session': self.browser.session, 'phase': phase, **self.status()}
+        if self.failure is not None:
+            payload['failure'] = self.failure
+        if self.failure_detail is not None:
+            payload['failure_detail'] = self.failure_detail
+        write_json(payload, self.context.evidence_dir / 'browser-state.json')
 
     def _require_active(self):
         if self.failure is not None:
-            raise IntegrationError('agent-browser', 'BROWSER_SESSION_ABORTED', cause=self.failure)
+            raise IntegrationError('agent-browser', 'BROWSER_SESSION_ABORTED',
+                                   cause=_format_failure(self.failure, self.failure_detail))
 
-    def _abort(self, reason):
+    def _abort(self, reason, *, detail=None):
         self.failure = reason
+        self.failure_detail = detail
         self._save_state('ABORTED')
         self._require_active()
 
@@ -89,14 +118,14 @@ class BrowserSession:
             try:
                 self.browser.start(owner_token=token)
             except Exception as error:
-                transient = isinstance(error, IntegrationError) and error.code in {
-                    'BROWSER_COMMAND_TIMEOUT', 'BROWSER_COMMAND_START_FAILED'}
+                detail = _safe_error_detail(error)
+                transient = isinstance(error, IntegrationError) and error.code in TRANSIENT_BROWSER_ERRORS
                 if attempt or not transient:
-                    self._abort('INITIALIZATION_FAILED')
+                    self._abort('INITIALIZATION_FAILED', detail=detail)
                 try:
                     self.browser.close()
-                except Exception:
-                    self._abort('BROWSER_STOP_NOT_CONFIRMED')
+                except Exception as close_error:
+                    self._abort('BROWSER_STOP_NOT_CONFIRMED', detail=_safe_error_detail(close_error))
                 if time.monotonic() >= self.deadline:
                     self._abort('INITIALIZATION_DEADLINE_EXHAUSTED')
                 self._new_browser()
@@ -118,8 +147,8 @@ class BrowserSession:
         if self.browser.started:
             try:
                 self.browser.close()  # No credential writes before the previous process is confirmed stopped.
-            except Exception:
-                self._abort('BROWSER_STOP_NOT_CONFIRMED')
+            except Exception as close_error:
+                self._abort('BROWSER_STOP_NOT_CONFIRMED', detail=_safe_error_detail(close_error))
             self._new_browser()
         self._save_state('STARTING')
         if mode == 'anonymous':
@@ -131,13 +160,26 @@ class BrowserSession:
                 raise ValueError('尚未生成新密码')
             password = self.identities.secret(user_id, field)
             state = self.environment.ensure()
-            self.ensure_browser()
-            self.browser.state = {**state, 'app': {**state['app'], 'username': public['username'], 'password': password}}
             token = self.environment.resources.browser_owner_token(self.context)
-            try:
-                self.browser.login(owner_token=token)
-            except Exception:
-                self._abort('HOST_LOGIN_FAILED')
+            for attempt in range(2):
+                self.ensure_browser()
+                self.browser.state = {**state, 'app': {**state['app'], 'username': public['username'], 'password': password}}
+                try:
+                    self.browser.login(owner_token=token)
+                except Exception as error:
+                    detail = _safe_error_detail(error)
+                    transient = isinstance(error, IntegrationError) and error.code in TRANSIENT_BROWSER_ERRORS
+                    if attempt or not transient:
+                        self._abort('HOST_LOGIN_FAILED', detail=detail)
+                    try:
+                        self.browser.close()
+                    except Exception as close_error:
+                        self._abort('BROWSER_STOP_NOT_CONFIRMED', detail=_safe_error_detail(close_error))
+                    if time.monotonic() >= self.deadline:
+                        self._abort('HOST_LOGIN_FAILED', detail=detail)
+                    self._new_browser()
+                else:
+                    break
             self.initialized = True
             self.identities.login_succeeded(user_id, use_new_password)
             self.host_login_user_id = user_id

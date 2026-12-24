@@ -27,10 +27,11 @@ def _example(plan):
         key = (d.get('sql_plan') or {}).get('group_id', d['document_id'])
         units.setdefault(key, []).append(d)
     rows = []
-    for i, (key, members) in enumerate(units.items(), 1):
+    codes = {key: f'U{i}' for i, key in enumerate(units, 1)}
+    for key, members in units.items():
         sql = groups.get(key, members[0].get('sql_plan')) or {}
         batch = next(n for n, b in enumerate(report['batches'], 1) if key in b['groups'] + b['documents'])
-        rows.append([batch, f'U{i}', '共享' if key in groups else ('独立' if sql else '无需造数'),
+        rows.append([batch, codes[key], '共享' if key in groups else ('独立' if sql else '无需造数'),
                      '、'.join(d['title'] for d in members), sql.get('preflight', {}).get('registered_rows', 0)])
     labels = {d['document_id']: d['title'] for d in docs}
     unit_ids = {d['document_id']: (d.get('sql_plan') or {}).get('group_id', d['document_id']) for d in docs}
@@ -46,7 +47,7 @@ def _example(plan):
         if len(positions) > 1:
             sections.append(f"**{key} {cell(feature['name'])}** 的 {len(feature['members'])} 篇文档分布在 "
                             f"{'、'.join(positions)}。可共用前置数据的文档集中准备，其余文档独立准备。")
-    sections.extend(_feature_section(schedule, labels, unit_ids))
+    sections.extend(_feature_section(schedule, labels, unit_ids, codes))
     return '\n\n'.join(sections)
 
 

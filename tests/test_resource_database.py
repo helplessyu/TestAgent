@@ -78,6 +78,36 @@ class ResourceDatabaseTests(TestCase):
             self.backend.validate([item])
         self.env.scope_metadata.assert_called_once_with({'orders', 'audit_event'})
 
+    def test_validate_group_recompiles_with_member_refs_and_shared_primary_keys(self):
+        from workflow.resource_analysis import compile_resources
+        from workflow.handoff import ownership_metadata
+        rows = [dict(table=t, values=dict(id=i)) for i in ('1', '2') for t in ('actor', 'prefs')]
+        footprint = dict(writes=rows, cleanup_tables=['actor', 'prefs'])
+        metadata = dict(actor={}, prefs={})
+        ownership = ownership_metadata(metadata, {'prefs': 'actor'})
+        refs = {i: {f'{t}_{i}': dict(table=t, id=i) for t in metadata} for i in ('1', '2')}
+        plan = dict(validation_status='PAIR_PREFLIGHT_PASSED', preflight=dict(setup_tables=list(metadata)),
+                    inspectedTables=list(metadata), sql_footprint=footprint, scope_metadata=metadata, testData=refs)
+        analysis = dict(scope_phase='SQL_AGENT_FINAL', resource_intent=[], scene=dict(login_tables=[]),
+                        access=dict(reads=['prefs'], writes=[], unknown=[]))
+        docs = []
+        for identity, member in refs.items():
+            locks, _ = compile_resources(analysis, [], footprint, ownership, refs=member)
+            self.assertEqual(locks['scopes']['read']['prefs'], [f'actor:{identity}/prefs:{identity}'])
+            self.assertEqual(len(locks['scopes']['cleanup']['prefs']), 2)
+            docs.append(dict(document_id=identity, platform='generic', sql_plan=dict(group_id='g'),
+                             group_plan=plan, group_layers=[], relation_snapshot={}, analysis=analysis,
+                             target_conditions=[], resources=locks))
+        self.env.query.return_value = 'true'
+        self.env.scope_metadata.return_value = metadata
+        self.env.planning_catalog.return_value = {
+            'actor': dict(primary_key=['id'], id_type='int8'),
+            'prefs': dict(primary_key=['id'], id_type='int8', foreign_keys=[
+                dict(columns=['id'], keys=['id'], schema='public', table='actor')])}
+        with patch('runtime.resource_database.validate_data_plan', return_value=plan):
+            self.backend.validate(docs)
+        self.env.planning_catalog.assert_called_once()
+
     def test_start_rechecks_relations_after_database_reservation_and_releases_on_change(self):
         self.backend.relation_snapshots = [{'catalog_hash': 'expected'}]
         events = []

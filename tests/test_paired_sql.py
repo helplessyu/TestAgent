@@ -67,6 +67,80 @@ class PairedSQLPolicyTests(unittest.TestCase):
             with self.subTest(sql=bad), self.assertRaises(ValueError):
                 validate_teardown_sql(bad, {'card'}, column_validator=columns)
 
+    def test_build_teardown_sql_orders_fk_reverse_and_breaks_nullable_cycles(self):
+        from tools.teardown_policy import build_teardown_sql, validate_teardown_sql
+        catalog = {
+            'tenant': {'foreign_keys': []},
+            'department': {'foreign_keys': [{'schema': 'public', 'table': 'tenant', 'columns': ['tenant_id'], 'keys': ['id']}]},
+            'order_doc': {'foreign_keys': [
+                {'schema': 'public', 'table': 'department', 'columns': ['department_id'], 'keys': ['id']},
+                {'schema': 'public', 'table': 'invoice_file', 'columns': ['primary_file_id'], 'keys': ['id']},
+            ]},
+            'invoice_file': {'foreign_keys': [{'schema': 'public', 'table': 'order_doc', 'columns': ['order_doc_id'], 'keys': ['id']}]},
+        }
+        nullable = lambda table, col: (table, col) == ('order_doc', 'primary_file_id')
+        # Without setting primary_file_id, no redundant UPDATE is emitted.
+        setup = (
+            "INSERT INTO public.tenant (id) VALUES (1);"
+            "INSERT INTO public.department (id, tenant_id) VALUES (2, 1);"
+            "INSERT INTO public.order_doc (id, department_id) VALUES (3, 2);"
+            "INSERT INTO public.invoice_file (id, order_doc_id) VALUES (4, 3);"
+        )
+        teardown = build_teardown_sql(setup, catalog=catalog, column_validator=nullable)
+        self.assertNotIn('UPDATE', teardown)
+        tables = [line.split('DELETE FROM public.', 1)[1].split(' ', 1)[0] for line in teardown.splitlines()]
+        self.assertEqual(tables, ['invoice_file', 'order_doc', 'department', 'tenant'])
+        validate_teardown_sql(teardown, set(catalog), column_validator=nullable)
+
+        # With primary_file_id populated via backfill UPDATE, cycle break UPDATE is emitted first.
+        setup_cycle = setup + "UPDATE public.order_doc SET primary_file_id = 4 WHERE id = 3;"
+        teardown_cycle = build_teardown_sql(setup_cycle, catalog=catalog, column_validator=nullable)
+        lines = teardown_cycle.splitlines()
+        self.assertTrue(lines[0].startswith('UPDATE public.order_doc SET primary_file_id = NULL WHERE '))
+        delete_tables = [line.split('DELETE FROM public.', 1)[1].split(' ', 1)[0] for line in lines[1:]]
+        self.assertEqual(delete_tables, ['invoice_file', 'order_doc', 'department', 'tenant'])
+        validate_teardown_sql(teardown_cycle, set(catalog), column_validator=nullable)
+
+        # Unbreakable non-nullable cycle raises a clear error asking for explicit teardownSql.
+        with self.assertRaisesRegex(ValueError, '不可空循环外键'):
+            build_teardown_sql(setup_cycle, catalog=catalog, column_validator=lambda *_: False)
+
+    def test_direct_data_agent_auto_generates_omitted_teardown_sql(self):
+        from tempfile import TemporaryDirectory
+        from schemas import PreparedData
+        from tools.direct_data import DirectDataAgent
+        env = Mock()
+        env.platform = 'generic'
+        env.state = {'id': 'env-1'}
+        env.connect.return_value.config.data_source_id = 'ds-1'
+        env.relation_snapshot = None
+        env.registered_tables.return_value = []
+        env.nullable_foreign_key.return_value = False
+        env.foreign_keys.return_value = []
+        env.resources.dry_run_pair.return_value = {'ok': True, 'registered_rows': 2, 'rolled_back': True}
+        generator = Mock()
+        generator.prepare.return_value = PreparedData(CREATOR)
+        generator.describe.return_value = {
+            'status': 'GENERATED', 'reason': 'ok', 'dataSummary': 'ok', 'expectedSetupRows': 2,
+            'inspectedTables': ['tenant', 'department'], 'testData': {},
+            'uiAccess': {'reads': ['department'], 'writes': [], 'unknown': [], 'targets': {}},
+            'setupSql': 'INSERT INTO public.tenant (id) VALUES (1); INSERT INTO public.department (id, tenant_id) VALUES (2, 1);',
+            'teardownSql': '',
+        }
+        catalog = {
+            'tenant': {'foreign_keys': []},
+            'department': {'foreign_keys': [{'schema': 'public', 'table': 'tenant', 'columns': ['tenant_id'], 'keys': ['id']}]},
+        }
+        agent = DirectDataAgent(env, generator)
+        with TemporaryDirectory() as directory:
+            context = RunContext(CREATOR, 'case', Path(directory))
+            prepared = agent.prepare('req', context, ui_catalog=catalog)
+        plan = agent.describe(prepared)
+        self.assertEqual(plan['validation_status'], 'PAIR_PREFLIGHT_PASSED')
+        delete_tables = [line.split('DELETE FROM public.', 1)[1].split(' ', 1)[0]
+                         for line in plan['teardownSql'].splitlines()]
+        self.assertEqual(delete_tables, ['department', 'tenant'])
+
 
 class PairedSQLExecutionTests(unittest.TestCase):
     def test_service_setup_checks_count_inside_rollback_boundary(self):
@@ -113,3 +187,22 @@ class PairedSQLExecutionTests(unittest.TestCase):
         env.foreign_keys.return_value = [{'column': 'cover_attachment_id'}]
         env.table_structure.return_value['columns'][0]['nullable'] = 'NO'
         self.assertFalse(env.nullable_foreign_key('card', 'cover_attachment_id'))
+
+    def test_ui_cleanup_deletes_leaves_before_on_demand_nullable_unlink(self):
+        from runtime.ui_cleanup import ui_cleanup_sql
+        sql = ui_cleanup_sql(OWNER, CREATOR)
+        loop_pos = sql.index('LOOP\n            remaining := 0;')
+        stall_pos = sql.index('IF previous_count IS NOT NULL AND remaining>=previous_count THEN')
+        unlink_pos = sql.index('FOR unlink_phase IN 1..2 LOOP')
+        blocked_pos = sql.index("RAISE EXCEPTION 'UI_CLEANUP_DEPENDENCY_BLOCKED'")
+        delete_pos = sql.index('EXECUTE format(')
+        # No eager unlink before entering the leaf-first DELETE loop.
+        self.assertLess(loop_pos, stall_pos)
+        self.assertLess(stall_pos, unlink_pos)
+        self.assertLess(unlink_pos, blocked_pos)
+        self.assertNotIn('UPDATE public.%I', sql[:stall_pos])
+        self.assertIn('EXIT WHEN unlink_phase=2 AND unlinked_total>0;', sql)
+        self.assertIn('EXCEPTION WHEN check_violation THEN', sql)
+        self.assertIn('GET DIAGNOSTICS unlinked = ROW_COUNT;', sql)
+        self.assertIn('UI_CLEANUP_CHANGED_SETUP_ROWS', sql)
+        self.assertGreater(delete_pos, 0)

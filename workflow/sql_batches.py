@@ -10,12 +10,15 @@ from tools.logical_relations import literal
 from exceptions import IntegrationError, PlanningOutputError
 
 
+MAX_ROWS = 20
+
+
 def partition(weights):
     """First-fit decreasing, keeping whole documents and their original display order."""
     bins, sizes = [], []
     for member in sorted(weights, key=weights.get, reverse=True):
         size = weights[member]
-        index = next((i for i, used in enumerate(sizes) if used + size <= 20), len(bins))
+        index = next((i for i, used in enumerate(sizes) if used + size <= MAX_ROWS), len(bins))
         if index == len(bins):
             bins.append(set())
             sizes.append(0)
@@ -28,15 +31,18 @@ def partition(weights):
 def merge(parts):
     # A DELETE covers the whole creator/table. Keep the earliest creating batch's
     # cleanup position so shared parents outlive later batches' private rows.
-    updates, deletes = {}, {}
-    for plan in reversed(parts):
-        for tokens, sql in sql_statements(plan['teardownSql']):
-            statements = updates if tokens[0] == 'update' else deletes
-            statements.pop(tokens, None)
-            statements[tokens] = sql
+    teardown = ''
+    if all((p.get('teardownSql') or '').strip() for p in parts):
+        updates, deletes = {}, {}
+        for plan in reversed(parts):
+            for tokens, sql in sql_statements(plan['teardownSql']):
+                statements = updates if tokens[0] == 'update' else deletes
+                statements.pop(tokens, None)
+                statements[tokens] = sql
+        teardown = '\n'.join([*updates.values(), *deletes.values()])
     result = dict(status='GENERATED', validation_status='NOT_RUN',
                   setupSql='\n;\n'.join(p['setupSql'] for p in parts),
-                  teardownSql='\n'.join([*updates.values(), *deletes.values()]),
+                  teardownSql=teardown,
                   expectedSetupRows=sum(p['expectedSetupRows'] for p in parts),
                   inspectedTables=sorted({t for p in parts for t in p['inspectedTables']}),
                   corrections=[c for p in parts for c in p.get('corrections', [])],
@@ -48,7 +54,8 @@ def merge(parts):
     return result
 
 
-BATCH_FAILURES = {'BROWSER_DISABLED_BY_USER', 'PROCESS_FAILED', 'DOOM_LOOP', 'INCOMPLETE_OUTPUT', 'PLANNING_STEPS_EXHAUSTED', 'PLANNING_TIMEOUT',
+BATCH_FAILURES = {'BROWSER_DISABLED_BY_USER', 'PROCESS_FAILED', 'DOOM_LOOP', 'INCOMPLETE_OUTPUT', 'OUTPUT_TRUNCATED',
+                  'PLANNING_STEPS_EXHAUSTED', 'PLANNING_TIMEOUT',
                   'NETWORK_ERROR', 'HTTP_502', 'HTTP_503', 'HTTP_504'}
 
 

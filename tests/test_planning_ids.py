@@ -13,6 +13,40 @@ class PlanningIDTests(unittest.TestCase):
         catalog = {'membership': {'primary_key': ['id'], 'id_type': 'int8'}}
         return PlanningIDs(env, document, catalog, reserved if reserved is not None else set(), targets), env
 
+    def test_batch_reserves_across_tables_and_reuses_shared_parent(self):
+        a, env = self.shared_allocator()
+        a.catalog['role'] = a.catalog['membership']
+        a.reserved.add('1')
+        env.occupied_ids.side_effect = lambda table, ids: set(ids) & {'2'}
+        result = a.allocate_many({'preferences': 1, 'membership': 2, 'role': 1})
+        self.assertEqual(result['preferences']['reuse_parent'], 'membership')
+        self.assertEqual(result['preferences']['ids'], [])
+        self.assertEqual(a.snapshot(), {'membership': ['3', '4'], 'role': ['5']})
+        self.assertEqual(a.allocate('membership', 1)['ids'], ['6'])
+        a.validate({'writes': [dict(table=t, values=dict(id='3')) for t in ('membership', 'preferences')]})
+        self.assertEqual(a.shared_snapshot()['preferences']['ids'], ['3'])
+
+    def test_failed_batch_preserves_prior_allocations_and_cursors(self):
+        a, env = self.allocator()
+        a.catalog['role'] = a.catalog['membership']
+        a.allocate('membership', 1)
+        env.occupied_ids.side_effect = [set(), {'unexpected'}]
+        with self.assertRaises(ValueError):
+            a.allocate_many({'membership': 2, 'role': 1})
+        self.assertEqual(a.snapshot(), {'membership': ['1']})
+        self.assertEqual(a.reserved, {'1'})
+        self.assertEqual(a.cursors, {'membership': 2})
+        env.occupied_ids.side_effect = None
+        self.assertEqual(a.allocate_many({'membership': 1})['membership']['ids'], ['2'])
+
+    def test_batch_checks_combined_quota_before_issuing(self):
+        a, env = self.allocator()
+        a.catalog['role'] = a.catalog['membership']
+        a.issued['membership'] = ['1'] * 4999
+        with self.assertRaisesRegex(ValueError, '5000'):
+            a.allocate_many({'membership': 1, 'role': 1})
+        env.occupied_ids.assert_not_called()
+
     def test_large_requests_keep_total_limit_and_skip_occupied_ids(self):
         allocator, env = self.allocator()
         env.occupied_ids.side_effect = lambda table, ids: set(ids) & {'2'}

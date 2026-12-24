@@ -29,6 +29,33 @@ class CaseOwnedReferenceTests(TestCase):
         self.env.query = Mock(return_value='[]')
         self.env.named_parents = Mock(return_value={})
 
+    def test_only_same_card_image_can_be_backfilled_once(self):
+        from adapters import load_platform
+        tables = ['attachment', 'card']
+        base = """INSERT INTO public.card (id,cover_attachment_id) VALUES (261,NULL);
+                  INSERT INTO public.attachment (id,card_id,dirname,filename,image) VALUES
+                  (346,261,gen_random_uuid()::text,'fixture.png',
+                   '{"width":256,"height":160,"thumbnailsExtension":"png"}'::jsonb);"""
+        update = 'UPDATE ONLY public.card SET cover_attachment_id=346 WHERE id=261;'
+
+        def check(sql, platform='4gaboards'):
+            plan = dict(setupSql=sql, teardownSql=cleanup_sql(tables), expectedSetupRows=2)
+            return validate_data_plan(plan, CASE, set(tables), platform=load_platform(platform))
+
+        writes = check(base + update)['sql_footprint']['writes']
+        self.assertEqual(writes[0]['values']['cover_attachment_id'], '346')
+        with self.assertRaises(ValueError):
+            check(base + update, 'generic')
+        for sql in (update + base, base + update * 2, base + update.replace('261', '999'),
+                    base + update.replace('346', '999'), base + update.replace('id=261', 'id=261 OR true'),
+                    base + update.replace('cover_attachment_id', 'board_id'),
+                    base.replace('346,261', '346,999') + update,
+                    base.replace('261,NULL', '261,98') + update, base.replace('256', '512') + update,
+                    base.replace('gen_random_uuid()::text', "'existing'") + update,
+                    base.split("'fixture.png'")[0] + "'fixture.txt',NULL);" + update):
+            with self.subTest(sql=sql), self.assertRaises(ValueError):
+                check(sql)
+
     def test_candidate_cycle_requires_an_executable_insert_order(self):
         self.env.relation_snapshot = logical_snapshot(('card', 'cover_attachment_id', 'attachment', 'id'))
         fk = dict(column='card_id', table='card', schema='public', key='id', keys=1)

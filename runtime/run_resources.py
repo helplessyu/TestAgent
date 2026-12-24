@@ -1,7 +1,7 @@
 """Application batch locks and temporary-probe ownership lifecycle."""
 import json
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from contracts.data_plan import sql_literal
 from exceptions import IntegrationError, IntegrationNotConfigured

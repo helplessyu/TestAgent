@@ -169,7 +169,7 @@ class SQLBatchTests(unittest.TestCase):
         group = Mock(shared=set())
         group.docs = {m: dict(target_conditions=[]) for m in 'ab'}
         for code, calls in [('TIMEOUT_OR_CANCELLED', 1), ('TOOL_STOP_NOT_CONFIRMED', 1),
-                            ('PROCESS_FAILED', 2), ('DOOM_LOOP', 2), ('PLANNING_TIMEOUT', 2), ('INCOMPLETE_OUTPUT', 2), ('PLANNING_STEPS_EXHAUSTED', 2)]:
+                            ('PROCESS_FAILED', 2), ('DOOM_LOOP', 2), ('PLANNING_TIMEOUT', 2), ('INCOMPLETE_OUTPUT', 2), ('OUTPUT_TRUNCATED', 2), ('PLANNING_STEPS_EXHAUSTED', 2)]:
             generate = Mock(side_effect=IntegrationError('OpenCode', code))
             with self.subTest(code=code), self.assertRaises(IntegrationError):
                 SQLBatches(group).generate(generate, Mock())

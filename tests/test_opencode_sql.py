@@ -11,9 +11,9 @@ from unittest.mock import Mock, patch
 
 from adapters import load_platform
 from config import OpenCodeConfig
-from exceptions import IntegrationError
+from exceptions import IntegrationError, PlanningOutputError
 from schemas import RunContext
-from tools.opencode_sql import OpenCodeSQLGenerator
+from tools.opencode_sql import OpenCodeSQLGenerator, PLANNING_STEP_LIMIT
 
 
 RUN_ID = 'd0c78f1b-6e24-4c88-a799-e3c25ed6260a'
@@ -83,10 +83,40 @@ class OpenCodeSQLTests(unittest.TestCase):
         return self.generator.describe(prepared)
 
     def test_planning_failures_are_classified_before_format_repair(self):
-        items = events()
-        items[-2]['part']['text'] = '已达到最大步数限制，无法继续。'
+        def multi_step(count, text, reason='stop'):
+            items = events()[:3]
+            for index in range(2, count):
+                mid = f'message-{index}'
+                items.extend([
+                    {'type': 'step_start', 'sessionID': 'session-test', 'part': {'messageID': mid}},
+                    {'type': 'step_finish', 'sessionID': 'session-test', 'part': {'messageID': mid, 'reason': 'tool-calls'}},
+                ])
+            final_id = f'message-{count}'
+            items.append({'type': 'step_start', 'sessionID': 'session-test', 'part': {'messageID': final_id}})
+            if text is not None:
+                items.append({'type': 'text', 'sessionID': 'session-test', 'part': {'messageID': final_id, 'text': text}})
+            items.append({'type': 'step_finish', 'sessionID': 'session-test', 'part': {'messageID': final_id, 'reason': reason}})
+            return items
+
+        for reply in (
+            '已达到本代理的最大步骤上限，工具已禁用，无法继续。',
+            '抱歉，我已经达到当前代理允许的最大步数，已完成工作：调用了 ["skills","get","core"]。',
+            '已达到本智能体允许的最大步骤数，工具已停用。参考字段 {"id": 1} 尚未验证。',
+            '',
+        ):
+            with self.subTest(reply=reply), self.assertRaisesRegex(IntegrationError, 'PLANNING_STEPS_EXHAUSTED'):
+                self.run_events(multi_step(PLANNING_STEP_LIMIT, reply))
         with self.assertRaisesRegex(IntegrationError, 'PLANNING_STEPS_EXHAUSTED'):
-            self.run_events(items)
+            self.run_events(multi_step(PLANNING_STEP_LIMIT, None, reason='tool-calls'))
+        for count in (2, PLANNING_STEP_LIMIT):
+            with self.assertRaisesRegex(IntegrationError, 'OUTPUT_TRUNCATED'):
+                self.run_events(multi_step(count, '{"status":', reason='length'))
+        # A valid FAIL JSON emitted right on the final step is preserved rather than discarded.
+        final_fail = self.run_events(multi_step(PLANNING_STEP_LIMIT, json.dumps({'status': 'FAIL', 'reason': '步数上限前已定位缺失事实'})))
+        self.assertEqual(final_fail['status'], 'FAIL')
+        # Non-JSON prose before reaching the step limit remains a repairable format error.
+        with self.assertRaises(PlanningOutputError):
+            self.run_events(multi_step(2, '抱歉，我忘了按 JSON 输出。'))
         with self.assertRaisesRegex(IntegrationError, 'DOOM_LOOP'):
             self.run_events([{'type': 'error', 'error': {'message': 'permission doom_loop denied'}}])
         with patch.object(self.generator, '_run', return_value=('', 'permission doom_loop denied', 1)):
@@ -114,17 +144,26 @@ class OpenCodeSQLTests(unittest.TestCase):
         model_run.assert_called_once()
 
     def test_auxiliary_ids_are_available_in_the_same_model_tool_session(self):
-        allocator = Mock()
-        allocator.allocate.return_value = {'supported': True, 'ids': ['123']}
+        from tools.planning_ids import PlanningIDs
+        env = Mock()
+        env.table_structure.return_value = {'columns': [{'name': 'id'}]}
+        env.occupied_ids.return_value = set()
+        counts = dict(user_account=3, project=1, project_manager=3, board=2, board_membership=6, list=4, card=12)
+        catalog = {table: dict(primary_key=['id'], id_type='int8') for table in counts}
+        allocator = PlanningIDs(env, RUN_ID, catalog, set(), [])
+
         def run(prompt, directory):
-            self.generator.cli.inspected_tables.add('card')
-            result = self.generator._dispatch('chat2db_cli', {'args': ['allocate-ids', 'card', '1', '--json']})
-            self.assertEqual(result['data']['ids'], ['123'])
+            self.generator.cli.inspected_tables.update(counts)
+            result = self.generator._dispatch('chat2db_cli', {'args': ['allocate-ids', json.dumps(counts), '--json']})
+            issued = {table: entry['ids'] for table, entry in result['data'].items()}
+            self.assertEqual(issued, allocator.snapshot())
+            self.assertEqual({table: len(ids) for table, ids in issued.items()}, counts)
+            self.assertEqual(len({i for ids in issued.values() for i in ids}), sum(counts.values()))
             output = '\n'.join(json.dumps(e) for e in events())
             return output.replace('__STAGED_SKILL__', str(directory / '.opencode/skills/chat2db-cli').replace('\\', '\\\\')), '', 0
         with patch.object(self.generator, '_run', side_effect=run) as model_run:
             self.generator.prepare('allocate in this session', self.context, id_allocator=allocator)
-        allocator.allocate.assert_called_once_with('card', 1)
+        self.assertEqual(self.generator.tool_calls, 1)
         model_run.assert_called_once()
 
     def test_no_setup_still_preserves_final_ui_scope(self):
@@ -442,11 +481,14 @@ class OpenCodeSQLTests(unittest.TestCase):
                 self.run_events(items)
 
     def test_invalid_plan_fields_and_duplicate_keys_are_rejected(self):
-        invalid = [candidate(teardownSql=''), candidate(expectedSetupRows=True),
+        invalid = [candidate(setupSql=''), candidate(teardownSql=123), candidate(expectedSetupRows=True),
                    candidate(expectedSetupRows=None), candidate(expectedSetupRows=0), candidate(testData=[])]
         for plan in invalid:
             with self.subTest(plan=plan), self.assertRaises(IntegrationError):
                 self.run_events(events(plan))
+        omitted = candidate()
+        omitted.pop('teardownSql')
+        self.assertEqual(self.run_events(events(omitted))['teardownSql'], '')
         accepted = self.run_events(events(candidate(expectedSetupRows=101)))
         self.assertEqual(accepted['expectedSetupRows'], 101)
         items = events()

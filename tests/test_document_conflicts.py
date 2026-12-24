@@ -144,6 +144,47 @@ class DocumentResourceTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 access_unknown([invalid], catalog={'orders': {}})
 
+    def test_initial_scope_uses_unique_row_parent_and_trims_shared_path(self):
+        case = ScenarioCase('s#1', 's', 'edit', '', '', '')
+        document = ScenarioDocument('s.md', 'hash', 's', 'edit', (case,))
+        model = Mock()
+        model.plan_document.return_value = dict(
+            login_tables=[], base_scene='root > item', can_share_base=True, data_requirements='',
+            resource_intent=[dict(kind='item', scope='ROW', binding=False)],
+            shared_states=[dict(key='link', mode=mode, impact='self', reason=mode)
+                           for mode in ('append', 'modify')])
+        catalog = {t: dict(primary_key=['id'], id_type='int8') for t in ('root', 'item', 'link')}
+        catalog['link']['foreign_keys'] = [dict(table='item', columns=['item_id'], keys=['id'], schema='public')]
+        scene = ScenarioEvaluator(model).build_scenario_plan(document, catalog=catalog)['scene']
+        self.assertEqual(scene['base_scene'], 'root')
+        self.assertEqual([(s['mode'], s['container']) for s in scene['shared_states']], [('modify', 'item')])
+        catalog['link']['foreign_keys'].append(dict(table='item', columns=['other_id'], keys=['id'], schema='public'))
+        for keys in (catalog['link']['foreign_keys'], []):
+            catalog['link']['foreign_keys'] = keys
+            with self.assertRaisesRegex(IntegrationError, 'link'):
+                ScenarioEvaluator(model).build_scenario_plan(document, catalog=catalog)
+
+    def test_initial_scope_merges_duplicate_destruction_and_preserves_account_parent(self):
+        from adapters import load_platform
+        doc = ScenarioDocument('s.md', 'hash', 's', 'edit', (ScenarioCase('s#1', 's', 'edit', '', '', ''),))
+        model = Mock()
+        model.plan_document.return_value = dict(
+            login_tables=['user_account'], base_scene='', can_share_base=False, data_requirements='',
+            resource_intent=[dict(kind='task', scope='ROW', binding=False)],
+            shared_states=[dict(key='task', mode='destroy', impact='self', reason='remove item'),
+                           dict(key='task', mode='destroy', impact='container', container='task', reason='remove tree'),
+                           dict(key='notification', mode='append', impact='account', container='user_account',
+                                reason='notify')])
+        catalog = dict(task=dict(primary_key=['id'], id_type='int8'), user_account={}, notification=dict(
+            foreign_keys=[dict(table='user_account', columns=['user_id'], keys=['id'], schema='public')]))
+        result = ScenarioEvaluator(model, platform=load_platform('4gaboards')).build_scenario_plan(doc, catalog=catalog)
+        states = result['scene']['shared_states']
+        self.assertEqual([(s['mode'], s['container']) for s in states], [('destroy', 'task'), ('append', 'user_account')])
+        self.assertEqual(states[0]['reason'], 'remove item；remove tree')
+        catalog['notification']['foreign_keys'][0]['columns'] = ['created_by_id']
+        with self.assertRaisesRegex(IntegrationError, 'notification'):
+            ScenarioEvaluator(model, platform=load_platform('4gaboards')).build_scenario_plan(doc, catalog=catalog)
+
     def test_identity_evaluator_defers_access_until_sql_agent_final_scope(self):
         case = ScenarioCase('s#1', 's', 'view', '已有订单', '查看订单', '显示状态')
         document = ScenarioDocument('s.md', 'hash', 's', '查看订单', (case,))
@@ -396,6 +437,14 @@ class ResourceIntentContractTests(unittest.TestCase):
         model.plan_document(document, catalog=catalog)
         payload = json.loads(model._complete.call_args.args[0]['messages'][1]['content'])
         self.assertEqual(payload['database_catalog'], catalog)
+        catalog['orders']['columns'] = dict(id=dict(type='bigint', domain='bigint', comment=None),
+                                           state=dict(type='text', domain='status', comment='active'))
+        model.plan_document(document, catalog=catalog)
+        packed = json.loads(model._complete.call_args.args[0]['messages'][1]['content'])['database_catalog']
+        self.assertEqual(packed['orders']['columns'], dict(id=dict(type='bigint'),
+                                                            state=catalog['orders']['columns']['state']))
+        self.assertIn('domain', catalog['orders']['columns']['id'])
+
 
     def test_invalid_bindings_and_duplicate_keys_are_rejected(self):
         for targets in ([intent(binding=True)], [intent(value='10')],

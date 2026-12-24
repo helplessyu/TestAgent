@@ -10,7 +10,7 @@
 - HTML 完整原文保存在 evidence_ref，正文最多返回 6000 字符并受现有观察预算限制。truncated=true 时按 guidance 缩小选择器，不能把截断片段当成完整 DOM，也不能据此判定控件不存在。evidence_ref 供留证和人工复核，不授予任意文件读取权限。
 
 界面动作（目标可用新快照引用 或明确 CSS 选择器）：
-- click <目标>、dblclick <目标>、hover <目标>、focus <目标>。
+- click <目标>、dblclick <目标>、hover <目标>、focus <目标>、drag <源目标> <放置目标>（拖拽，可加 --human）。
 - fill <目标> <文本>：清空后填写；type <目标> <文本>：追加输入。
 - press Enter、press Escape、press Control+a：向当前焦点发送按键；keyboard type <文本>：向当前焦点输入文本。
 - check <目标>、uncheck <目标>、select <目标> <选项值>。

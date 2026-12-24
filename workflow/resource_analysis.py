@@ -132,8 +132,11 @@ def compile_resources(analysis, targets, footprint, metadata, *, setup_tables=No
         if target['mode'] == 'READ':
             observed.add(table)
 
+    owned = None if refs is None else {(v['table'], str(v['id'])) for v in refs.values()}
+    created = {(row['table'], _literal(row['values'].get('id'))) for row in rows} if owned is not None else None
     for row in rows:
         table, values = row['table'], row['values']
+        row_id = _literal(values.get('id'))
         info = metadata.get(table)
         if not isinstance(info, dict):
             exclusive = True
@@ -176,7 +179,9 @@ def compile_resources(analysis, targets, footprint, metadata, *, setup_tables=No
                 exclusive = True
                 notes.add('不支持或有歧义的关联：' + table + '.' + column)
             else:
-                observed.add(parent)
+                if (owned is None or row_id is None
+                        or ((table, row_id) in owned and ((parent, value) in owned or (parent, value) not in created))):
+                    observed.add(parent)
                 if key != 'id' and [key] not in metadata.get(parent, {}).get('unique', []):
                     exclusive = True
                     notes.add('关联目标唯一键元数据不完整：' + parent + '.' + key)

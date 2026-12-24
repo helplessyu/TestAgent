@@ -3,9 +3,10 @@ from collections import Counter, defaultdict
 from graphlib import TopologicalSorter
 from itertools import combinations
 
+from adapters import load_platform
 from contracts.document_scope import normalize_scene_path, restrict_shared_path
 from exceptions import IntegrationError, IntegrationNotConfigured
-from workflow.instance_paths import bind_scopes
+from workflow.instance_paths import bind_scopes, is_ownership_link
 from runtime.resource_locks import ResourceOccupancy, tag_resources, member_claims
 
 
@@ -120,7 +121,32 @@ def _validate(result, docs, summaries):
     return {'features': features, 'groups': groups, 'dependencies': list(dependencies.values())}
 
 
-def logical_conflict(documents, base):
+def _cascade_descendants(table, catalog, adapter, *, exclude=()):
+    if not catalog or table not in catalog:
+        return ()
+    children = defaultdict(set)
+    for child, info in catalog.items():
+        if child in exclude:
+            continue
+        for fk in info.get('foreign_keys', ()):
+            parent = fk.get('table')
+            # Applications can delete children explicitly even with NO ACTION.
+            columns = fk.get('columns', ())
+            if columns and not any(is_ownership_link(adapter, child, c, parent) for c in columns):
+                continue
+            if fk.get('schema', 'public') == 'public' and parent and parent != child and parent not in exclude:
+                children[parent].add(child)
+    seen, stack = set(), [table]
+    while stack:
+        current = stack.pop()
+        for child in children.get(current, ()):
+            if child != table and child not in seen:
+                seen.add(child)
+                stack.append(child)
+    return sorted(seen)
+
+
+def logical_conflict(documents, base, *, catalog=None):
     """Try one shared prefix. Descendants and login accounts are private by default."""
     if not base:
         return '缺少公共容器'
@@ -131,6 +157,7 @@ def logical_conflict(documents, base):
         scene = doc['analysis']['scene']
         states = scene.get('shared_states', [])
         paths, private = defaultdict(set), defaultdict(set)
+        runtime = set()
         account = f'account:D{i}'
         account_keys = {s['key'] for s in states if s.get('impact') == 'account'}
         prefix = ''
@@ -152,6 +179,8 @@ def logical_conflict(documents, base):
             if key != table:
                 containers[key] = tuple(paths[table])
         for n, target in enumerate(doc.get('target_conditions', [])):
+            if target.get('mode') == 'WRITE' and target['kind'] not in {'global', 'unknown'}:
+                runtime.add(target['kind'])
             if target['scope'] != 'ROW':
                 continue
             key, identity = target['kind'], target.get('row_id')
@@ -167,7 +196,18 @@ def logical_conflict(documents, base):
         for state in states:
             if state.get('impact') == 'self' and state['key'] not in private:
                 return '未分配独立目标：' + state['key']
-        resources = tag_resources(states, observed=paths)
+        if catalog:
+            login = set(scene.get('login_tables', ()))
+            for state in states:
+                if state['mode'] != 'destroy':
+                    continue
+                owner_paths = None if state.get('impact') == 'global' else paths.get(state['key'])
+                adapter = load_platform(doc.get('platform', 'generic'))
+                for child in _cascade_descendants(state['key'], catalog, adapter, exclude=login):
+                    runtime.add(child)
+                    if owner_paths and child not in paths:
+                        paths[child].update(owner_paths)
+        resources = tag_resources(states, runtime=runtime, observed=paths)
         resources['scopes'] = bind_scopes(resources, states, paths, private, {account}, set())
         reason = occupancy.try_add_shared_states(states, resources)
         if reason:
@@ -187,9 +227,9 @@ def compatible_members(members, conflict):
     return kept if len(kept) < 2 or not conflict(kept) else []
 
 
-def _compatible_parts(members, by_id, base):
+def _compatible_parts(members, by_id, base, *, catalog=None):
     def conflict(ids):
-        return logical_conflict([by_id[m] for m in ids], base)
+        return logical_conflict([by_id[m] for m in ids], base, catalog=catalog)
 
     while len(members) >= 2:
         kept = compatible_members(members, conflict)
@@ -199,7 +239,7 @@ def _compatible_parts(members, by_id, base):
         members = [m for m in members if m not in kept]
 
 
-def _fit_groups(plan, docs):
+def _fit_groups(plan, docs, *, catalog=None):
     by_id = {doc['document_id']: doc for doc in docs}
     accepted, failures = [], []
     parents = {}
@@ -216,13 +256,13 @@ def _fit_groups(plan, docs):
                 base = ' > '.join(parts)
                 if parent is not None and accepted[parent]['base_scene'] == base:
                     break
-                reason = logical_conflict([by_id[m] for m in members], base)
+                reason = logical_conflict([by_id[m] for m in members], base, catalog=catalog)
                 if reason:
                     failures.append((members, base, reason))
                     if len(parts) > 1:
                         parts.pop()
                         continue
-                subsets = _compatible_parts(members, by_id, base) if reason else [members]
+                subsets = _compatible_parts(members, by_id, base, catalog=catalog) if reason else [members]
                 for subset in subsets:
                     if parent is not None and subset == accepted[parent]['members']:
                         accepted[parent]['base_scene'] = base
@@ -319,7 +359,7 @@ def _group_summary(index, doc):
     return summary
 
 
-def _sharing_candidates(summaries, docs):
+def _sharing_candidates(summaries, docs, *, catalog=None):
     """Index path prefixes, retaining the deepest node for each distinct member set."""
     prefixes = defaultdict(list)
     for scene in summaries:
@@ -336,8 +376,8 @@ def _sharing_candidates(summaries, docs):
         if len(members) < 2:
             continue
         if len(path) == 1:
-            parts = (_compatible_parts(members, by_index, path[0])
-                     if logical_conflict([by_index[i] for i in members], path[0]) else [members])
+            parts = (_compatible_parts(members, by_index, path[0], catalog=catalog)
+                     if logical_conflict([by_index[i] for i in members], path[0], catalog=catalog) else [members])
         else:
             # Descendants may narrow a parent branch, never rejoin separate parents.
             parts = ([i for i in members if i in parent] for parent in branches[path[:-1]])
@@ -350,7 +390,7 @@ def _sharing_candidates(summaries, docs):
             for members, path in deepest.items()]
 
 
-def _review_groups(plan, docs, candidates, reply, *, strict=True):
+def _review_groups(plan, docs, candidates, reply, *, strict=True, catalog=None):
     # Evaluate the deepest path actually shared by all candidate members, including parent groups.
     eligible = [{docs[i - 1]['document_id'] for i in c['members']} for c in candidates]
     covered = [g for g in plan['groups'] if any(set(g['members']) <= ids for ids in eligible)]
@@ -414,7 +454,7 @@ def _review_groups(plan, docs, candidates, reply, *, strict=True):
     if unresolved:
         plan['groups'] = [g for g in plan['groups'] if unresolved.isdisjoint(g['members'])]
     plan['sharing_reviews'] = reviews
-    return _fit_groups(plan, docs)
+    return _fit_groups(plan, docs, catalog=catalog)
 
 
 def _salvage(result, docs, summaries):
@@ -444,7 +484,7 @@ def _salvage(result, docs, summaries):
     return dict(_validate(accepted, docs, summaries), _dropped_groups=dropped)
 
 
-def plan_scenarios(documents, model):
+def plan_scenarios(documents, model, *, catalog=None):
     docs = [d for d in documents if d['status'] == 'ANALYZED']
     plan = {'features': _features(_singletons(docs), docs), 'groups': [], 'dependencies': [],
             'independent': [d['document_id'] for d in docs]}
@@ -477,7 +517,7 @@ def plan_scenarios(documents, model):
             break
 
     plan['features'] = _features(features, docs)
-    result = _plan_groups(docs, model, plan, features)
+    result = _plan_groups(docs, model, plan, features, catalog=catalog)
     if feedback:
         result['warning'] = '业务归类部分无效，未确认成员单列。' + feedback + '。' + result.get('warning', '')
     return result
@@ -493,7 +533,7 @@ def _label_candidates(candidates, summaries, start=1):
         candidate.update(candidate_id=f'C{number}', paths=[' > '.join(parts[:n]) for n in range(len(parts), 0, -1)])
 
 
-def _review_remaining(plan, docs, summaries, model, features):
+def _review_remaining(plan, docs, summaries, model, features, *, catalog=None):
     free = set(plan['independent'])
     reviewed = {tuple(r['indexes']) for r in plan['sharing_reviews']}
     remaining = {}
@@ -503,7 +543,7 @@ def _review_remaining(plan, docs, summaries, model, features):
             continue
         indexes = [i for i in review['indexes'] if docs[i - 1]['document_id'] in free]
         root = review['base_scene'].split(' > ')[0]
-        for part in _compatible_parts(indexes, by_index, root):
+        for part in _compatible_parts(indexes, by_index, root, catalog=catalog):
             if tuple(part) not in reviewed:
                 remaining[tuple(part)] = review['base_scene']
     if not remaining:
@@ -522,7 +562,7 @@ def _review_remaining(plan, docs, summaries, model, features):
         dependencies = [dict(e, before=indexes[e['before']], after=indexes[e['after']])
                         for e in plan['dependencies']]
         result = dict(reply, features=features, dependencies=dependencies + reply['dependencies'])
-        extra = _review_groups(_validate(result, docs, summaries), docs, candidates, result)
+        extra = _review_groups(_validate(result, docs, summaries), docs, candidates, result, catalog=catalog)
     except (IntegrationError, IntegrationNotConfigured, KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
         plan['warning'] = plan.get('warning', '') + '剩余成员补审失败，保留原分组。' + str(error)
         return plan
@@ -533,9 +573,9 @@ def _review_remaining(plan, docs, summaries, model, features):
     return plan
 
 
-def _plan_groups(docs, model, plan, features):
+def _plan_groups(docs, model, plan, features, *, catalog=None):
     summaries = [_group_summary(index, doc) for index, doc in enumerate(docs, 1)]
-    candidates = _sharing_candidates(summaries, docs)
+    candidates = _sharing_candidates(summaries, docs, catalog=catalog)
     _label_candidates(candidates, summaries)
     feedback = None
     result = {'features': features, 'groups': [], 'dependencies': []}
@@ -543,7 +583,7 @@ def _plan_groups(docs, model, plan, features):
         try:
             reply = model.plan_scenarios(summaries, candidates, features=features, feedback=feedback)
             result = dict(reply if isinstance(reply, dict) else {}, features=features)
-            plan = _review_groups(_validate(result, docs, summaries), docs, candidates, result)
+            plan = _review_groups(_validate(result, docs, summaries), docs, candidates, result, catalog=catalog)
             break
         except (IntegrationError, IntegrationNotConfigured) as error:
             if feedback is not None:
@@ -551,14 +591,14 @@ def _plan_groups(docs, model, plan, features):
                 plan['warning'] = '修订请求失败，已保留上次通过校验的部分。' + str(error)
             else:
                 plan['warning'] = '执行依赖未知。' + str(error)
-            plan = _review_groups(plan, docs, candidates, result, strict=False)
+            plan = _review_groups(plan, docs, candidates, result, strict=False, catalog=catalog)
             break
         except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
             detail = str(error) or type(error).__name__
             if attempt == 0:
                 feedback = f'上次输出的 JSON 未通过校验：{detail}。请严格按约束修正后重新输出完整 JSON。'
                 continue
-            plan = _review_groups(_salvage(result, docs, summaries), docs, candidates, result, strict=False)
+            plan = _review_groups(_salvage(result, docs, summaries), docs, candidates, result, strict=False, catalog=catalog)
             plan['warning'] = (f'跨文档规划无效项已跳过（{detail}）。保留 {len(plan["groups"])} 个合法分组、'
                                f'{len(plan["dependencies"])} 条建议依赖。')
-    return _review_remaining(plan, docs, summaries, model, features)
+    return _review_remaining(plan, docs, summaries, model, features, catalog=catalog)

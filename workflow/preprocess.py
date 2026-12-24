@@ -11,7 +11,8 @@ from adapters import get_platform
 
 from config import _settings
 from contracts.data_plan import plan_hash
-from contracts.document_scope import DOCUMENT_PLAN_FIELDS, numbered_targets, resource_intent, access_write_scope, resolve_ui_access
+from contracts.document_scope import (DOCUMENT_PLAN_FIELDS, access_write_scope,
+                                      numbered_targets, resolve_ui_access, resource_intent)
 from parsers.scenario_source import ScenarioSource
 from runtime.state_store import write_json, write_text
 from schemas import RunContext
@@ -19,7 +20,7 @@ from workflow.handoff import case_data_owners, ownership_metadata
 from tools.logical_relations import literal
 from tools.scenario_evaluator import ScenarioEvaluator
 from tools.planning_ids import PlanningIDs, shared_primary_keys
-from tools.planning_prompt import load_prompt_sections
+from tools.planning_prompt import load_prompt_sections, prompt_json
 from workflow.sql_batches import BATCH_FAILURES, SQLBatches
 from workflow.group_planning import GroupPlanning, SharingConflict, planning_units, split_unit, without_members
 from workflow.data_request import build_data_request
@@ -38,14 +39,13 @@ def _request(unit, context, layers):
     combined = replace(unit[0][0].cases[0], case_id=context.case_id, name='、'.join(doc.title for doc, _ in unit),
                        **{field: section(field) for field in ('preconditions', 'steps', 'expected')})
     if layers:
-        requirements = json.dumps({d['document_id']: {'scene': d['analysis']['scene'],
-                                  'targets': numbered_targets(d)} for d in items}, ensure_ascii=False)
+        requirements = prompt_json({d['document_id']: {'scene': d['analysis']['scene'],
+                                  'targets': numbered_targets(d)} for d in items})
     else:
-        requirements = '\n'.join([json.dumps(items[0]['analysis']['scene'], ensure_ascii=False)] +
-                                 [text for t in items[0]['target_conditions'] for text in t['requirements']])
+        requirements = prompt_json(items[0]['analysis']['scene'])
     request = build_data_request(combined, requirements, context, temporary_probes=True)
     if layers:
-        return request + '\n【共享层级】' + json.dumps(layers, ensure_ascii=False)
+        return request + '\n【共享层级】' + prompt_json(layers)
     return request + '\n' + load_prompt_sections('sql_constraints.txt')['document_planning']
 
 
@@ -206,7 +206,7 @@ def preprocess(options, *, evaluator=None, data_agent=None):
     if 'scenario_plan' not in manifest:
         summaries = [dict(item, checks=[[case.name, case.expected[:80]] for case in doc.cases])
                      for doc, item in documents]
-        manifest['scenario_plan'] = plan_scenarios(summaries, evaluator.model)
+        manifest['scenario_plan'] = plan_scenarios(summaries, evaluator.model, catalog=target_catalog)
         if 'warning' in manifest['scenario_plan']:
             print('跨文档规划提示：' + manifest['scenario_plan']['warning'])
         for _, item in documents:
@@ -229,12 +229,13 @@ def preprocess(options, *, evaluator=None, data_agent=None):
             continue
         item['analysis']['dependencies'] = [e['before'] for e in scenario['dependencies']
                                             if e['after'] == item['document_id']]
-    carry = None
+    carry = pruned_carry = None
     separate_batches = set()
     pending = deque(planning_units(documents, scenario['groups']))
     while pending:
         unit, layers = pending.popleft()
         previous, carry = carry, None
+        pruned_plan, pruned_carry = pruned_carry, None
         limit = _group_limit(limit_path, scenario.get('max_group_size'))
         if limit != scenario.get('max_group_size'):
             scenario['max_group_size'] = limit
@@ -244,7 +245,7 @@ def preprocess(options, *, evaluator=None, data_agent=None):
             (unit, layers), rest = split_unit(unit, original, limit, scenario.get('features', ()))
             pending.appendleft(rest)
             scenario['groups'] = [g for g in scenario['groups'] if g not in original] + layers + rest[1]
-            previous = None
+            previous = pruned_plan = None
             print(f'按上限 {limit} 拆组：本次 {len(unit)} 篇，剩余 {len(rest[0])} 篇', flush=True)
         items = [item for _, item in unit]
         if halted:
@@ -253,19 +254,20 @@ def preprocess(options, *, evaluator=None, data_agent=None):
             continue
         first = items[0]
         group_id = str(uuid4()) if layers else None
+        run_id = group_id or str(uuid4())
         identity = group_id or first['document_id']
         label = 'group' if layers else Path(first['source_path']).stem
         evidence = options.output.parent / 'evidence' / (label + '__' + identity[:8])
         for item in items:
             item['evidence_dir'] = str(evidence)
-        context = RunContext(identity, group_id or first['scenario_id'], evidence,
+        context = RunContext(run_id, group_id or first['scenario_id'], evidence,
                              plan_hash([d['source_hash'] for d in items]) if layers else first['source_hash'])
         retry = failed = None
         excluded = set()
         failed_batch = []
         started = False
         originals = items
-        group = None
+        group = plan = None
         try:
             if data_agent is None:
                 from tools.direct_data import DirectDataAgent
@@ -294,19 +296,24 @@ def preprocess(options, *, evaluator=None, data_agent=None):
                     paths = [dict(layer, members=[m for m in layer['members'] if m in members])
                              for layer in group.layers if set(layer['members']).intersection(members)]
                 request = _request(selected, context, paths)
-                request += '\n【本批 document_id 与原文编号】' + json.dumps(document_ids, ensure_ascii=False)
+                edges = [e for e in proposed_edges if e['after'] in members or e['before'] in members]
+                visible = set(members) | {e[k] for e in edges for k in ('before', 'after')}
+                mapping = {key: value for key, value in document_ids.items() if key in visible}
+                request += '\n【本批及关联文档 document_id 与原文编号】' + prompt_json(mapping)
                 if not group:
                     request += '\n【当前 document_id】' + identity
-                edges = [e for e in proposed_edges if e['after'] in members or e['before'] in members]
                 if edges:
-                    request += '\n【初评依赖】' + json.dumps(edges, ensure_ascii=False)
+                    request += '\n【初评依赖】' + prompt_json(edges)
                 return request
 
             request = '' if group else request_for([identity])
             started = True
+            options_for_plan = {'group': group, 'batch_request': request_for} if group else {'document': first}
+            if group and pruned_plan and set(pruned_plan['testData']) == set(group.docs):
+                options_for_plan['pruned_plan'] = pruned_plan
             prepared = data_agent.prepare(request, context, target_conditions=targets, ui_catalog=catalog,
                                           dependency_context=(document_ids, proposed_edges), id_allocator=ids,
-                                          **({'group': group, 'batch_request': request_for} if group else {'document': first}))
+                                          **options_for_plan)
             plan = data_agent.describe(prepared)
             if isinstance(relation_snapshot, dict):
                 plan['relation_snapshot'] = relation_snapshot
@@ -356,13 +363,18 @@ def preprocess(options, *, evaluator=None, data_agent=None):
                     carry = group.sql_batches, ids.issued
             if excluded or failed in layers[0]['members']:
                 if excluded:
-                    # Compiled SQL and IDs belong to the discarded unit, not its survivors.
+                    # Only a validated, pruned candidate can carry IDs across exclusion.
                     carry = None
                     layers_to_keep = group.layers
                 else:
                     excluded = {failed}
                     layers_to_keep = layers
                 reduced = without_members(layers_to_keep, excluded)
+                if (group and reduced and plan and plan.get('validation_status') == 'PAIR_PREFLIGHT_PASSED'):
+                    try:
+                        pruned_carry = group.prune_plan(plan, reduced, excluded)
+                    except (ValueError, KeyError, TypeError):
+                        pruned_carry = None
                 scenario['groups'] = [g for g in scenario['groups'] if g not in layers] + reduced
                 removed = [m for m in layers[0]['members'] if m in excluded]
                 scenario.setdefault('fallbacks', []).append(dict(record, members=removed))

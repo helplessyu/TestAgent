@@ -35,9 +35,6 @@ def block(value, language=''):
     return fence + language + '\n' + value + '\n' + fence
 
 
-def _short_group(group_id):
-    return group_id[:8] if len(group_id) == 36 and group_id.count('-') == 4 else group_id
-
 
 _PROTECTED_NOTE_PREFIXES = (
     '唯一索引无法精确编译，按业务模块互斥：',
@@ -148,6 +145,118 @@ def constraint_reasons(doc, predecessors=()):
     return reasons
 
 
+_SCOPE_BUCKETS = (
+    ('exclusive', 'exclusive_tags', '模块独占'),
+    ('destroy', 'destroy_tags', '容器销毁'),
+    ('stable', 'stable_tags', '保持稳定'),
+    ('write', 'runtime_tags', 'UI 写'),
+    ('append', 'append_tags', '集合新增'),
+    ('read', 'observed_tags', 'UI 读'),
+    ('setup', 'setup_tags', '造数'),
+    ('cleanup', 'cleanup_tags', '清理'),
+)
+
+
+def _doc_label(doc_id, names, feature_ids=None):
+    name = names[doc_id]
+    feature = (feature_ids or {}).get(doc_id)
+    return f'{name}（{feature}）' if feature else name
+
+
+def _isolated_instances_summary(resources, *, shared_roots=()):
+    scopes = (resources or {}).get('scopes') or {}
+    roots = defaultdict(lambda: defaultdict(set))
+    for bucket in ('exclusive', 'destroy', 'stable', 'write', 'append', 'read'):
+        for tbl, paths in (scopes.get(bucket) or {}).items():
+            for path in paths:
+                roots[path.partition('/')[0]][tbl].add(path)
+    if not roots:
+        for bucket in ('setup', 'cleanup'):
+            for tbl, paths in (scopes.get(bucket) or {}).items():
+                for path in paths:
+                    roots[path.partition('/')[0]][tbl].add(path)
+    if not roots:
+        return '无（未分配独立实例）'
+    by_root_table = defaultdict(list)
+    for root in sorted(roots):
+        by_root_table[root.partition(':')[0]].append(root)
+    lines = []
+    for root_table, root_list in sorted(by_root_table.items()):
+        if len(root_list) == 1:
+            root = root_list[0]
+            children = [f'{t}×{len(paths)}' for t, paths in sorted(roots[root].items()) if t != root_table]
+            tags = (['共享'] if root in shared_roots else []) + ([f'含 {"、".join(children)}'] if children else [])
+            lines.append(f'{root}（{"，".join(tags)}）' if tags else root)
+            continue
+        ids = [r.partition(':')[2] for r in root_list]
+        child_paths = defaultdict(set)
+        for root in root_list:
+            for t, paths in roots[root].items():
+                if t != root_table:
+                    child_paths[t].update(paths)
+        children = [f'{t}×{len(paths)}' for t, paths in sorted(child_paths.items())]
+        head = f'{root_table}:{"、".join(ids)}' if len(ids) <= 2 else f'{root_table}×{len(ids)}（{ids[0]} 等）'
+        lines.append(f'{head}（含 {"、".join(children)}）' if children else head)
+    return '\n'.join(lines)
+
+
+def _module_level_summary(resources):
+    if not resources:
+        return '—'
+    if resources.get('exclusive'):
+        return '全局独占'
+    scopes = resources.get('scopes') or {}
+    lines = []
+    for bucket, field, label in _SCOPE_BUCKETS:
+        scoped = scopes.get(bucket) or {}
+        tags = [t for t in (resources.get(field) or []) if t not in scoped]
+        if bucket == 'exclusive':
+            for t in resources.get('collision_tags') or []:
+                if t not in tags:
+                    tags.append(t)
+        if tags:
+            lines.append(f'{label}：{"、".join(sorted(tags))}')
+    if resources.get('required_states'):
+        lines.append('特定状态：' + '、'.join(sorted(resources['required_states'])))
+    return '\n'.join(lines) if lines else '无（全实例隔离）'
+
+
+def _unscoped_tag_modes(resources, tag):
+    if not resources:
+        return []
+    scopes = resources.get('scopes') or {}
+    modes = []
+    for bucket, field, label in _SCOPE_BUCKETS:
+        tags = resources.get(field) or []
+        if tag in tags and tag not in (scopes.get(bucket) or {}):
+            modes.append(label)
+    if tag in (resources.get('collision_tags') or []) and '模块独占' not in modes:
+        modes.append('跨单元碰撞独占')
+    return modes
+
+
+def _scope_summary_table(resources):
+    if not resources:
+        return '未编译'
+    scopes = resources.get('scopes') or {}
+    rows = []
+    for bucket, field, label in _SCOPE_BUCKETS:
+        tags = resources.get(field) or []
+        scoped = scopes.get(bucket) or {}
+        scoped_items = []
+        for tbl in sorted(t for t in tags if t in scoped):
+            paths = scoped[tbl]
+            roots = sorted({p.partition('/')[0] for p in paths})
+            root_hint = roots[0] if len(roots) == 1 else f'{roots[0]} 等 {len(roots)} 个根'
+            scoped_items.append(f'{tbl}×{len(paths)}（{root_hint}）')
+        unscoped = sorted(t for t in tags if t not in scoped)
+        if scoped_items or unscoped:
+            rows.append([label, '\n'.join(scoped_items) or '—', '、'.join(unscoped) or '—'])
+    if not rows:
+        return '无表级或实例级声明。'
+    return table(['阶段 / 约束', '已隔离实例（按表与根路径汇总）', '未限定实例（全模块）'], rows)
+
+
 def business_modules(doc):
     labels = load_platform(doc.get('platform', 'generic')).module_labels
     tags = doc['resources']
@@ -182,7 +291,7 @@ def _batch_note(only_id, docs, batch_count):
     return '；'.join(parts) + '，须与其他批次错开' if parts else '需与其他批次错开'
 
 
-def batch_section(batches, names, groups, *, docs=None):
+def batch_section(batches, names, groups, *, docs=None, codes=None, feature_ids=None):
     if not batches:
         return []
     rows, totals = [], []
@@ -195,8 +304,8 @@ def batch_section(batches, names, groups, *, docs=None):
             members.extend(items)
             order = rounds.get(group, [items])
             total += max(map(len, order))
-            label = ' → '.join('、'.join(names[m] for m in wave) for wave in order)
-            group_entries.append(f'组 {_short_group(group)}（{len(items)} 篇）：{label}')
+            label = ' → '.join('、'.join(_doc_label(m, names, feature_ids) for m in wave) for wave in order)
+            group_entries.append(f'{codes[group] if codes else group}（{len(items)} 篇）：{label}')
         standalone = list(batch['documents'])
         all_ids = members + standalone
         totals.append(total)
@@ -207,7 +316,8 @@ def batch_section(batches, names, groups, *, docs=None):
             mode = f'组内分轮（建议并发 {total} 篇）'
             note = '箭头表示组内建议轮次，组内只造数和清理一次，其他兼容单元可同时运行'
         rows.append([index, mode, '；'.join(group_entries) if group_entries else '无',
-                     '、'.join(names[m] for m in standalone) if standalone else '无', note])
+                     '、'.join(f'{codes[m]} {_doc_label(m, names, feature_ids)}' if codes else _doc_label(m, names, feature_ids)
+                              for m in standalone) if standalone else '无', note])
     parallel_count = sum(total > 1 for total in totals)
     serial_count = len(totals) - parallel_count
     summary = (f'共 {len(batches)} 个批次，单批最高可并行 {max(totals)} 篇'
@@ -273,12 +383,15 @@ def _sample_card(manifest, ready, names, units):
             '**示例 · ' + cell(names[identity]) + '**', table(['交付内容', '本批次实际值'], example)]
 
 
-def _delivery_section(manifest, docs, ready, names, units, grouped, shared, batches, grouped_members):
+def _delivery_section(manifest, docs, ready, names, units, grouped, shared, batches, grouped_members, codes, feature_ids=None):
     group_plans = manifest.get('group_plans', {})
+    shared_roots_by_group = defaultdict(set)
+    for group, kind, row, _ in shared:
+        shared_roots_by_group[group].add(f'{kind}:{row}')
     upstream = defaultdict(list)
     for edge in manifest.get('scenario_plan', {}).get('dependencies', []):
         if edge['before'] in names:
-            upstream[edge['after']].append(names[edge['before']])
+            upstream[edge['after']].append(_doc_label(edge['before'], names, feature_ids))
     batch_of = {}
     for index, batch in enumerate(batches, 1):
         batch_members = [m for g in batch['groups'] for m in grouped_members.get(g, [])] + list(batch['documents'])
@@ -307,8 +420,8 @@ def _delivery_section(manifest, docs, ready, names, units, grouped, shared, batc
             clean_tables = '、'.join(sorted({t for d in unit_docs for t in d['resources'].get('cleanup_tags', [])})) or '—'
             tables_text = f'造数 / 清理：{setup_tables}' if setup_tables == clean_tables else f'造数：{setup_tables}\n清理：{clean_tables}'
             unit_rows.append([
-                '、'.join(names[d['document_id']] for d in unit_docs),
-                f'组级（{_short_group(key)}）' if is_group else ('独立造数' if plan else '无需造数'),
+                '、'.join(_doc_label(d['document_id'], names, feature_ids) for d in unit_docs),
+                f'组级（{codes[key]}）' if is_group else ('独立造数' if plan else '无需造数'),
                 check_text,
                 '\n'.join(e['method'] + ' ' + e['url'] for e in calls.values()),
                 tables_text,
@@ -321,7 +434,7 @@ def _delivery_section(manifest, docs, ready, names, units, grouped, shared, batc
     doc_rows = []
     for index, doc in enumerate(docs, 1):
         identity = doc['document_id']
-        link = f'[{names[identity]}](#document-{index})'
+        link = f'[{_doc_label(identity, names, feature_ids)}](#document-{index})'
         status = doc.get('status')
         case_count = len(doc.get('case_ids', []))
         if status == 'PLANNED' and doc.get('resources'):
@@ -332,14 +445,15 @@ def _delivery_section(manifest, docs, ready, names, units, grouped, shared, batc
             count = (source.get('preflight') or {}).get('registered_rows')
             if group_id:
                 row_note = f'整组 {count} 行' if count is not None else '未预检'
-                prep = f'组级（{_short_group(group_id)}）· {row_note}'
+                prep = f'组级（{codes[group_id]}）· {row_note}'
             elif doc.get('sql_plan'):
                 prep = f'独立造数 · {count} 行' if count is not None else '独立造数 · 未预检'
             else:
                 prep = '无需造数'
-            writes = doc['resources'].get('runtime_tags') or []
-            modules = business_modules(doc)
-            module_text = f'{modules}（UI 写入：{"、".join(writes)}）' if writes else f'{modules}（UI 只读）'
+            if not group_id:
+                prep = codes[unit] + ' · ' + prep
+            isolated_text = _isolated_instances_summary(doc['resources'], shared_roots=shared_roots_by_group.get(group_id, ()))
+            module_scope_text = _module_level_summary(doc['resources'])
             if identity in batch_of:
                 b_idx, b_size = batch_of[identity]
                 waves = batches[b_idx - 1].get('member_rounds', {}).get(group_id)
@@ -361,12 +475,13 @@ def _delivery_section(manifest, docs, ready, names, units, grouped, shared, batc
             reason_text = '\n'.join(reasons) if reasons else '—'
         else:
             prep = '未预检'
-            module_text = '—'
+            isolated_text = '—'
+            module_scope_text = '—'
             schedule = '未入批'
             reason_text = doc.get('error') or '尚未完成规划'
-        doc_rows.append([link, status, case_count, prep, module_text, schedule, reason_text])
-    out += ['### 全批次场景清单（含并行/串行标注，点击直达明细）',
-            table(['场景', '状态', '用例数', '造数与预检', '依赖模块与 UI 写入', '并发调度', '独占依据 / 约束与错误'], doc_rows)]
+        doc_rows.append([link, status, case_count, prep, isolated_text, module_scope_text, schedule, reason_text])
+    out += ['### 全批次场景清单（含隔离实例与并发标注，点击直达明细）',
+            table(['场景', '状态', '用例数', '造数与预检', '已分配隔离实例', '全模块范围（未限定实例）', '并发调度', '独占依据 / 约束与错误'], doc_rows)]
     plan_meta = manifest.get('scenario_plan') or {}
     reviews = plan_meta.get('sharing_reviews')
     if reviews is not None:
@@ -382,7 +497,7 @@ def _delivery_section(manifest, docs, ready, names, units, grouped, shared, batc
                     targets = doc.get('analysis', {}).get('initial_resource_intent', doc.get('target_conditions', []))
                     counts = Counter(t['kind'] for t in targets if t['scope'] == 'ROW')
                     detail = '、'.join(f'{kind} × {count}' for kind, count in counts.items())
-                    members.append(f'文档{index} {names[key]}' + (f'（独立目标 {detail}）' if detail else ''))
+                    members.append(f'文档{index} {_doc_label(key, names, feature_ids)}' + (f'（独立目标 {detail}）' if detail else ''))
                 impacts = review.get('affected_containers', {})
                 reasons = '\n'.join(f'{p}（影响 {impacts[p]}）：{r}' if p in impacts else f'{p}：{r}'
                                     for p, r in review['reasons'].items())
@@ -406,7 +521,7 @@ def _delivery_section(manifest, docs, ready, names, units, grouped, shared, batc
         if boundary:
             out.append('共享边界：' + '；'.join(boundary) + '。')
         out.append(table(['组', '共享表', '行主键', '使用文档'], [
-            [group, kind, row, '、'.join(names[i] for i in members)] for group, kind, row, members in shared]))
+            [codes[group], kind, row, '、'.join(_doc_label(i, names, feature_ids) for i in members)] for group, kind, row, members in shared]))
     elif plan_meta.get('groups'):
         source_names = {d['document_id']: d['source_path'] for d in docs}
         out += ['### 候选造数分组',
@@ -464,7 +579,7 @@ def _compact_conflicts(conflicts):
     return rows
 
 
-def _feature_section(schedule, names, units):
+def _feature_section(schedule, names, units, codes):
     if not schedule:
         return []
     features = schedule['features']
@@ -472,43 +587,26 @@ def _feature_section(schedule, names, units):
     for key, feature in features.items():
         for member, reason in zip(feature['members'], feature['reasons']):
             unit = units.get(member)
-            setup = '未完成' if unit is None else '独立' if unit == member else '共享组 ' + _short_group(unit)
+            setup = codes.get(unit, '未完成')
             rows.append([key, feature['name'], names[member], reason, setup])
-    out = ['<a id="features"></a>', '## 业务功能集合与并行方案',
-           '功能点编码标识具体测试场景。L2 集合按核心业务对象和验收目标归纳，同一主题的不同条件、入口或操作可跨目录合并。',
-           'L2 业务集合（F）用于分类与汇报。共享造数组（G）可跨集合，按公共容器路径、资源兼容性与独立授权规划。',
-           table(['编号', '业务功能', '成员文档', '主归属理由', '准备单元'], rows),
-           '### 功能集合资源冲突矩阵',
-           '✓ 资源兼容，× 存在冲突，? 预检不完整，对角线 × 表示集合内部有冲突，— 表示未发现内部冲突。',
-           table(['编号', *features], [[key, *row.values()] for key, row in schedule['matrix'].items()])]
-    if schedule['internal_conflicts']:
-        out.append('集合内部成员须按资源锁错开，具体执行顺序参见文档分批。')
-        out.append(table(['集合', '成员 A', '成员 B', '内部冲突原因'],
-                         [[c['feature'], *(names[m] for m in c['documents']), '；'.join(c['reasons'])]
-                          for c in schedule['internal_conflicts']]))
-    if schedule['conflicts']:
-        out.append(table(['集合 A', '集合 B', '资源冲突原因'],
-                         [[*c['features'], '；'.join(c['reasons'])] for c in schedule['conflicts']]))
-    out.append('### 跨集合建议依赖')
+    out = ['<a id="features"></a>', '## 业务功能分类',
+           '功能点编码标识具体测试场景。L2 业务功能（F）仅用于按业务主题分类和汇报，不作为并发调度单位。',
+           '实际造数与并发完全按执行单元（共享组 G / 独立文档 D）申请资源。一个 G 可跨多个 F，同一 F 也可分到不同的 G 或 D；下文凡提到 G / D 成员均在括号中标注所属 F。',
+           table(['编号', '业务功能', '成员文档', '主归属理由', '执行单元'], rows)]
     edges = schedule['dependencies']
-    out.append(table(['前序', '后序', '所需结果'], [[e['before'], e['after'], e['reason']] for e in edges])
-               if edges else '未记录跨集合执行依赖。')
-    out.extend(['### 功能集合建议批次',
-                '按建议依赖先后分批，跨集合任一成员冲突即错开。实际调度按造数组或独立文档申请资源，'
-                '集合内成员也须满足资源约束。建议依赖不强制等待前序成功。'])
-    if schedule['batches']:
-        out.append(table(['批次', '可同时安排的功能集合'],
-                         [[i, '、'.join(batch)] for i, batch in enumerate(schedule['batches'], 1)]))
-    if schedule['incomplete']:
-        out.append('预检不完整，暂不安排整组：' + '、'.join(schedule['incomplete']))
-    if schedule['blocked']:
-        out.append('前序不完整或合并后依赖成环，暂缓：' + '、'.join(schedule['blocked']))
+    if edges:
+        out.append('### 跨集合建议依赖')
+        out.append(table(['前序', '后序', '所需结果'], [[e['before'], e['after'], e['reason']] for e in edges]))
     return out
 
 
-def _unit_relations(names, groups, separate, conflicts):
+def _unit_labels(groups, separate):
     labels = {key: f'G{i}' for i, key in enumerate(groups, 1)}
     labels.update({d['document_id']: f'D{i}' for i, d in enumerate(separate, 1)})
+    return labels
+
+
+def _unit_relations(names, groups, separate, conflicts, labels, feature_ids=None):
     peers = defaultdict(dict)
     for (a, b), reasons in conflicts.items():
         peers[a][b] = peers[b][a] = reasons
@@ -519,9 +617,7 @@ def _unit_relations(names, groups, separate, conflicts):
         compatible = [code for other, code in labels.items() if other != key and other not in blocked]
         waiting = [code for other, code in labels.items() if other in blocked]
         reasons = sorted({reason for hits in blocked.values() for reason in hits})
-        title = '、'.join(names[m] for m in members)
-        if key in groups:
-            title = f'组 {_short_group(key)}\n' + title
+        title = '、'.join(_doc_label(m, names, feature_ids) for m in members)
         rows.append([label, title, len(members), '、'.join(compatible) or '无',
                      '、'.join(waiting) or '无', '；'.join(reasons) or '无'])
         matrix.append([label] + ['—' if other == key else '×' if other in blocked else '✓'
@@ -553,30 +649,39 @@ def render_report(manifest):
     compatible = len(ready) * (len(ready) - 1) // 2 - len(pairs)
     unit_conflicts = defaultdict(set)
     docs_by_id = {d['document_id']: d for d in ready}
+    schedule = feature_schedule(manifest.get('scenario_plan', {}), ready, pairs)
+    features = schedule['features'] if schedule else {}
+    feature_ids = {m: f for f, feature in features.items() for m in feature['members']}
     for pair in pairs:
         a, b = pair['documents']
         reasons = pair['reasons']
         tags = {reason.partition('：')[0] for reason in reasons}
         if '全局独占声明' in tags:
             tags.add('global')
-        evidence = [names[identity] + ' · ' + state['key'] + ' · ' + state['reason']
+        evidence = [_doc_label(identity, names, feature_ids) + ' · ' + state['key'] + ' · ' + state['reason']
                     for identity in (a, b) for state in states[identity]
                     if state['key'] in tags and state.get('reason')]
         for identity in (a, b):
             doc = docs_by_id[identity]
+            label = _doc_label(identity, names, feature_ids)
             for tag in sorted(tags):
                 if tag == 'global' and doc['resources'].get('exclusive'):
                     for item in exclusive_reasons(doc):
                         if item.startswith('global（规则保护）'):
-                            entry = names[identity] + ' · ' + item
+                            entry = label + ' · ' + item
                             if entry not in evidence:
                                 evidence.append(entry)
-                else:
+                elif tag != 'global':
                     for note in _tag_rule_reasons(doc, tag):
-                        entry = f'{names[identity]} · {tag} · {note}'
+                        entry = f'{label} · {tag} · {note}'
                         if entry not in evidence:
                             evidence.append(entry)
-        conflicts.append((names[a], names[b], reasons, evidence))
+                    unscoped_modes = _unscoped_tag_modes(doc['resources'], tag)
+                    if unscoped_modes:
+                        entry = f'{label} · {tag} · 全模块（{"、".join(unscoped_modes)}）'
+                        if entry not in evidence:
+                            evidence.append(entry)
+        conflicts.append((_doc_label(a, names, feature_ids), _doc_label(b, names, feature_ids), reasons, evidence))
         if units[a] != units[b]:
             unit_conflicts[tuple(sorted((units[a], units[b])))].update(reasons)
     grouped, shared = _shared_rows(manifest, units)
@@ -611,13 +716,24 @@ def render_report(manifest):
            f'- 批次完整性：{completeness}；全局独占文档：{sum(bool(d["resources"]["exclusive"]) for d in ready)}。\n'
            f'- 造数复用：组级 SQL {len(grouped)} 套，独立 SQL {len(separate) - no_setup} 套，无需造数 {no_setup} 篇；{reuse_line}\n'
            f'- 文档级冲突对：{len(conflicts)}；无冲突可并行对：{compatible}。']
-    schedule = feature_schedule(manifest.get('scenario_plan', {}), ready, pairs)
+    codes = _unit_labels(grouped_members, separate)
+    numbers = {d['document_id']: i for i, d in enumerate(docs, 1)}
+    titles = {m: d.get('title') or names[m] for m, d in docs_by_id.items()}
+
+    def member_rows(members):
+        rows = []
+        for m in members:
+            f = feature_ids.get(m)
+            feature = f + ' ' + features[f]['name'] if f else '未归类'
+            rows.append([feature, f'[{titles[m]}](#document-{numbers[m]})', names[m]])
+        return rows
+
     public = None
     nav = ['[并行批次](#batches)', '[场景与 API 总表](#scenarios)', '[冲突与待核验](#conflicts)', '[审核明细](#audit-details)']
     if ready:
         nav.insert(0, '[组级并行关系与冲突矩阵](#unit-relations)')
     if schedule:
-        nav.insert(0, '[业务功能集合与并行方案](#features)')
+        nav.insert(0, '[业务功能分类](#features)')
     if 'sharing_reviews' in manifest.get('scenario_plan', {}):
         nav.append('[共享候选审核](#sharing-reviews)')
     if manifest.get('paused'):
@@ -629,16 +745,31 @@ def render_report(manifest):
             out.append('**S′ 校验未通过，以下仅供审核。** ' + cell(error))
         else:
             nav.append('[增强测试场景 S′ JSON](#scenarios-json)')
-    out.append(' · '.join(nav))
-    out.extend(_feature_section(schedule, names, units))
     if ready:
-        out.extend(_unit_relations(names, grouped_members, separate, unit_conflicts))
+        nav.insert(0, '[编号与文档对照](#unit-index)')
+    out.append(' · '.join(nav))
+    if ready:
+        out.extend(['<a id="unit-index"></a>', '## 编号与文档对照',
+                    'F 按业务功能分类。G 表示共用一套 SQL 的文档组。D 表示单独执行的文档。'
+                    '每篇已通过的文档只属于一个 G 或 D，组内成员不另编 D 号。一个 G 可以跨多个 F，同一 F 也可以分到不同的 G 或 D。',
+                    '点击 G 编号查看组级 SQL，点击文档名查看单篇详情。未通过预检的文档没有执行编号。'])
+        for heading, shared_unit in [('共享组', True), ('独立文档', False)]:
+            rows = []
+            for key, code in codes.items():
+                if (key in grouped_members) == shared_unit:
+                    link = f'[{code}](#sql-{code})' if key in manifest.get('group_plans', {}) else code
+                    rows.extend([[link, *row] for row in member_rows(grouped_members.get(key, [key]))])
+            if rows:
+                out.extend(['### ' + heading, table(['执行编号', '业务功能', '文档名称', '场景编码'], rows)])
+    out.extend(_feature_section(schedule, names, units, codes))
+    if ready:
+        out.extend(_unit_relations(names, grouped_members, separate, unit_conflicts, codes, feature_ids))
     out.append('<a id="batches"></a>')
-    out.extend(batch_section(batches, names, grouped_members, docs=docs_by_id))
+    out.extend(batch_section(batches, names, grouped_members, docs=docs_by_id, codes=codes, feature_ids=feature_ids))
     if ready:
         out.append('**辅助接口与锁生命周期**：`申请资源 → setup（共享组仅调 1 次）→ 成员执行期间保活 heartbeat → 全部停止 → teardown → 核验残留 → 解锁`。'
                    'setup 传 `{"request_id":"<新 UUID>"}` 返回 `ACTIVE` 后执行；teardown 传 `{"lease_id":"<租约 ID>","browser_stopped":true}`，清理核验通过后释放锁。')
-    out.extend(_delivery_section(manifest, docs, ready, names, units, grouped, shared, batches, grouped_members))
+    out.extend(_delivery_section(manifest, docs, ready, names, units, grouped, shared, batches, grouped_members, codes, feature_ids))
     out += ['<a id="conflicts"></a>', '## 冲突拆解与待人工核验',
             '下表按文档列出冲突依据。共享组按整组申请资源，跨组调度请查看组级冲突矩阵。']
     if conflicts:
@@ -650,7 +781,7 @@ def render_report(manifest):
         out += ['### 涉及组级租约的阻塞',
                 '申请组级租约时预留全组成员的资源，任一成员命中冲突时整组等待。',
                 table(['执行单位 A', '执行单位 B', '命中资源与规则'],
-                      [[names.get(a, a), names.get(b, b), '；'.join(sorted(unit_conflicts[a, b]))]
+                      [[codes[a], codes[b], '；'.join(sorted(unit_conflicts[a, b]))]
                        for a, b in group_pairs])]
     if 'scenario_plan' in manifest:
         out.extend(_plan_anomalies(manifest['scenario_plan'], docs))
@@ -667,13 +798,23 @@ def render_report(manifest):
         out += ['### 输入错误与跳过文件', block(json.dumps({k: manifest.get(k, [])
                   for k in ('input_errors', 'skipped_files')}, ensure_ascii=False, indent=2), 'json')]
     out += ['<a id="audit-details"></a>', '## 审核明细（组级 SQL 与单篇详情）']
-    for identity, group in manifest.get('group_plans', {}).items():
-        out.extend(['### 组级 SQL 与回滚预检 ' + identity, cell(group.get('dataSummary') or group['reason']),
+    plans = manifest.get('group_plans', {})
+    for identity in sorted(plans, key=lambda k: int(codes[k][1:]) if k in codes else len(codes) + 1):
+        group = plans[identity]
+        code = codes.get(identity, '未归组')
+        members = grouped_members.get(identity, [])
+        functions = '、'.join(dict.fromkeys(feature_ids[m] for m in members if m in feature_ids))
+        out.extend([f'<a id="sql-{code}"></a>', f'### {code} 组级 SQL 与回滚预检 ' + functions,
+                    table(['业务功能', '成员文档', '场景编码'], member_rows(members)),
+                    cell(group.get('dataSummary') or group['reason']),
                     block(group['setupSql'], 'sql'),
                     block(group['teardownSql'], 'sql'), block(json.dumps(group['preflight'], ensure_ascii=False))])
     for i, d in enumerate(docs, 1):
-        out += [f'<a id="document-{i}"></a>', '### ' + names[d['document_id']]]
-        out.extend(document_card(d))
+        m = d['document_id']
+        code = codes.get(units.get(m), '未入批')
+        title = d.get('title') or names[m]
+        out += [f'<a id="document-{i}"></a>', f"### {code} {feature_ids.get(m, '未归类')} {title} · {names[m]}"]
+        out.extend(document_card(d, code))
     if public is not None:
         out.extend(['<a id="scenarios-json"></a>', '## 附录 · 增强测试场景 S′ JSON',
                     '以下为 `GET /plan` 的交付内容，仅含规划通过的场景。执行端按相同的组接口合并准备，'
@@ -683,10 +824,10 @@ def render_report(manifest):
     return '\n\n'.join(out) + '\n'
 
 
-def document_card(doc):
+def document_card(doc, code):
     analysis = doc.get('analysis') or {}
     plan = doc.get('sql_plan') or {}
-    summary = ({'dataSummary': '见组级 SQL 与回滚预检 ' + plan['group_id'], 'reason': '共享组统一准备'}
+    summary = ({'dataSummary': f'见 [{code} 组级 SQL 与回滚预检](#sql-{code})', 'reason': '共享组统一准备'}
                if plan.get('group_id') else plan or analysis.get('planning_summary', {}))
     scene = analysis.get('initial_scene', analysis.get('scene', {}))
     corrections = analysis.get('corrections', [])
@@ -708,7 +849,8 @@ def document_card(doc):
            if corrections else '无修正记录。',
            *(['生效场景 ' + cell(analysis['scene'])] if corrections else []),
            '#### 目标分配与 UI 访问范围',
-           '核实的实例范围（未列出的 Tag 按模块保护）：' + cell((doc.get('resources') or {}).get('scopes', {})),
+           '核实的实例与模块范围（未限定实例的表按全模块保护）：',
+           _scope_summary_table(doc.get('resources')),
            'UI 范围来源：' + ('SQL Agent 在 SQL 规划后同次响应判定' if analysis.get('scope_phase') == 'SQL_AGENT_FINAL'
                              else '旧计划或尚未完成，不能视为新版最终 UI 判定'),
            '用例顺序：' + cell(doc.get('case_ids', [])),
@@ -730,7 +872,7 @@ def document_card(doc):
         out += ['共享子目标所需的补充父行（身份继承子目标 ID，SQL 仍须实际创建）：',
                 table(['父表', '要求新建的 ID'], sorted(plan['implicitParents'].items()))]
     if plan.get('group_id'):
-        out += ['#### ③ 所属组与专属数据', cell(plan['group_id']), block(json.dumps(plan['testData'], ensure_ascii=False))]
+        out += ['#### ③ 所属组与专属数据', f'[{code} 组级 SQL](#sql-{code})', block(json.dumps(plan['testData'], ensure_ascii=False))]
     else:
         rows = plan.get('sql_footprint', {}).get('writes', [])
         counts = defaultdict(int)

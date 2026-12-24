@@ -11,6 +11,18 @@ from tools.planning_prompt import load_prompt
 from contracts.model_json import parse_model_json
 
 
+def _document_catalog(catalog):
+    result = {}
+    for table, info in catalog.items():
+        item = {k: v for k, v in info.items() if v is not None}
+        if 'columns' in item:
+            item['columns'] = {
+                name: {k: v for k, v in spec.items() if v is not None and not (k == 'domain' and v == spec.get('type'))}
+                for name, spec in item['columns'].items()}
+        result[table] = item
+    return result
+
+
 class ModelClient:
     def __init__(self, api_key=None, base_url=None, model=None):
         config = load_deepseek_config()
@@ -46,7 +58,7 @@ class ModelClient:
         if feedback:
             payload['validation_feedback'] = feedback
         if catalog is not None:
-            payload['database_catalog'] = catalog
+            payload['database_catalog'] = _document_catalog(catalog)
         return self._plan('scenario_plan.txt', payload, 'SCOPE', 4096, capture=capture)
 
     def plan_features(self, documents, *, feedback=None, previous_candidate=None):

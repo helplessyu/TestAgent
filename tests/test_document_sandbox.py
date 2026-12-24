@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory, gettempdir
 from unittest import TestCase, skipUnless
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from adapters.fourgaboards.sandbox import DocumentSandbox
 from adapters.fourgaboards.attachment_cleanup import cleanup_attachments
@@ -77,6 +77,30 @@ class DocumentSandboxTests(TestCase):
 
 
 class AttachmentCleanupTests(TestCase):
+    def test_fixture_files_use_registered_directories_without_overwriting(self):
+        from adapters.fourgaboards.attachments import prepare_attachments
+        env = Mock()
+        names = {'1': 'fixture.png', '2': 'fixture.png', '3': 'fixture.txt'}
+        registered = {i: dict(filename=name, dirname=str(uuid4())) for i, name in names.items()}
+        writes = [dict(table='attachment', values=dict(id=i, filename=repr(name))) for i, name in names.items()]
+        with TemporaryDirectory() as tmp, patch('adapters.fourgaboards.attachments._settings',
+                                               return_value={'E2E_ATTACHMENT_ROOT': tmp}):
+            env.query.return_value = '{}'
+            with self.assertRaisesRegex(ValueError, '登记'):
+                prepare_attachments(env, RUN, writes)
+            env.query.return_value = json.dumps(registered)
+            prepare_attachments(env, RUN, writes)
+            roots = [Path(tmp) / row['dirname'] for row in registered.values()]
+            images = [(root / 'fixture.png').read_bytes() for root in roots[:2]]
+            self.assertNotEqual(*images)
+            for root, image in zip(roots, images):
+                self.assertTrue(image.startswith(b'\x89PNG\r\n\x1a\n'))
+                self.assertEqual(image, (root / 'thumbnails' / 'cover-256.png').read_bytes())
+            self.assertEqual((roots[2] / 'fixture.txt').read_text(), '3')
+            self.assertFalse((roots[2] / 'thumbnails').exists())
+            with self.assertRaises(FileExistsError):
+                prepare_attachments(env, RUN, writes)
+
     def test_only_registered_directory_is_removed_and_confirmation_follows_removal(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

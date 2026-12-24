@@ -48,6 +48,7 @@ class BrowserCLI:
             'snapshot': {'-i', '--interactive', '-c', '--compact', '-d', '--depth', '-s', '--selector'},
             'click': {'--new-tab', '--force', '--button', '--click-count'},
             'dblclick': {'--force', '--button'},
+            'drag': {'--human'},
             'find': {'--name', '--exact'},
             'get': {'--exact'},
             'wait': {'--text', '--url', '--load', '--timeout'},
@@ -120,6 +121,10 @@ class BrowserCLI:
             if len(args) != 3 or origin(args[2]) != origin(self.tools.browser.state['app']['baseUrl']):
                 raise ValueError('新标签页只能使用当前测试站点')
             self._check_page_source(args[2])
+        elif command == 'drag':
+            targets = [value for value in args[1:] if value not in {'--json', '--human'}]
+            if len(targets) != 2 or any(not value.strip() or value.startswith('-') for value in targets):
+                raise ValueError('drag 需要源目标和放置目标两个参数')
         elif command not in {'snapshot', 'click', 'dblclick', 'hover', 'focus', 'fill', 'type', 'select',
                              'check', 'uncheck', 'press', 'scroll', 'wait', 'get', 'is', 'find', 'mouse',
                              'keyboard', 'back', 'forward', 'reload', 'tab', 'frame', 'dialog', 'errors', 'console'}:
